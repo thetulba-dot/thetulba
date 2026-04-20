@@ -1,0 +1,121 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // 0. Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Helper Functions ---
+    function isSignedIn() { return request.auth != null; }
+    function isVerified() { return isSignedIn() && request.auth.token.email_verified == true; }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isAdmin() { 
+      return isVerified() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email in ["the.tulba@gmail.com", "s.dental.center1@gmail.com"]
+      );
+    }
+    
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+    
+    function hasRole(role) {
+      return isVerified() && getUserData().role == role;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // --- Entity Validations ---
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'role'])
+        && data.uid == request.auth.uid 
+        && data.email is string && data.email.size() <= 256
+        && data.role in ["admin", "receptionist", "accountant", "doctor", "owner"]
+        && (data.createdAt == request.time || data.createdAt is string);
+    }
+
+    function isValidPatient(data) {
+      return data.keys().hasAll(['firstName', 'lastName', 'phone', 'status'])
+        && data.firstName is string && data.firstName.size() <= 100
+        && data.lastName is string && data.lastName.size() <= 100
+        && data.phone is string && data.phone.size() <= 20
+        && data.status in ["active", "pending", "disabled"]
+        && (data.updatedAt == request.time || data.updatedAt is string);
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll(['patientId', 'amount', 'type'])
+        && data.patientId is string && isValidId(data.patientId)
+        && data.amount is number && data.amount >= 0
+        && data.type in ["cash", "card", "bank_transfer", "mobile_wallet"]
+        && exists(/databases/$(database)/documents/patients/$(data.patientId));
+    }
+
+    // --- Collection Routes ---
+
+    match /users/{userId} {
+      allow get: if isVerified() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified() && request.auth.uid == userId && isValidUserProfile(incoming());
+      allow update: if isVerified() && request.auth.uid == userId && isValidUserProfile(incoming())
+        && incoming().role == existing().role; // Prevent self-promotion
+      allow delete: if isAdmin();
+    }
+
+    match /patients/{patientId} {
+      allow get: if isVerified() && isValidId(patientId) && (hasRole('doctor') || hasRole('receptionist') || hasRole('accountant') || hasRole('admin'));
+      allow list: if isVerified() && (hasRole('doctor') || hasRole('receptionist') || hasRole('accountant') || hasRole('admin'));
+      allow create: if isVerified() && (hasRole('receptionist') || isAdmin()) && isValidPatient(incoming());
+      allow update: if isVerified() && (hasRole('receptionist') || hasRole('doctor') || isAdmin()) && isValidPatient(incoming())
+        && incoming().createdAt == existing().createdAt; // Immutable
+      allow delete: if isAdmin();
+    }
+
+    match /payments/{paymentId} {
+      allow read: if isVerified() && isValidId(paymentId) && (hasRole('accountant') || isAdmin());
+      allow create: if isVerified() && (hasRole('accountant') || hasRole('receptionist') || isAdmin()) && isValidPayment(incoming());
+      allow update: if isVerified() && isValidId(paymentId) && (hasRole('accountant') || isAdmin()) && isValidPayment(incoming())
+        && incoming().patientId == existing().patientId; // Immutable patient link
+      allow delete: if isAdmin();
+    }
+
+    match /invoices/{invoiceId} {
+      allow read: if isVerified() && isValidId(invoiceId) && (hasRole('accountant') || isAdmin());
+      allow create, update: if isVerified() && (hasRole('accountant') || isAdmin()) && incoming().total is number;
+      allow delete: if isAdmin();
+    }
+
+    match /appointments/{appointmentId} {
+      allow read: if isVerified() && isValidId(appointmentId) && (hasRole('receptionist') || hasRole('doctor') || isAdmin());
+      allow create: if isVerified() && (hasRole('receptionist') || isAdmin()) && incoming().date is string;
+      allow update: if isVerified() && isValidId(appointmentId) && (hasRole('receptionist') || isAdmin()) && incoming().date is string;
+      allow delete: if isAdmin();
+    }
+
+    match /services/{serviceId} {
+      allow read: if isVerified() && isValidId(serviceId);
+      allow write: if isAdmin();
+    }
+
+    match /portfolio/{caseId} {
+      allow read: if isValidId(caseId); // Public cases
+      allow write: if isAdmin();
+    }
+
+    match /promocodes/{code} {
+      allow read: if isVerified() && isValidId(code);
+      allow write: if isAdmin();
+    }
+
+    match /backups/{backupId} {
+      allow read, write: if isAdmin() && isValidId(backupId);
+    }
+  }
+}

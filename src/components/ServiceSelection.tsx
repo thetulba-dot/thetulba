@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { collection, onSnapshot } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 
 export const ServiceSelection = ({ selectedServices, setSelectedServices }: { selectedServices: any[], setSelectedServices: (s: any[]) => void }) => {
   const [services, setServices] = useState<any[]>([]);

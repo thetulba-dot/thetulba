@@ -4,7 +4,7 @@ import { format, addHours, startOfDay } from 'date-fns';
 import { useTranslation } from 'react-i18next';
 import { Phone, MapPin, Clock, Sparkles, CheckCircle2, FileText, ArrowRight } from 'lucide-react';
 import { doc, setDoc, addDoc, collection, Timestamp } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType, auth } from '../firebase';
+import { db, handleFirestoreError, OperationType, auth } from '../lib/firebase';
 import { useAuth } from '../App'; // This might be an issue, need to export useAuth from App.tsx
 import { ServiceSelection } from '../components/ServiceSelection';
 

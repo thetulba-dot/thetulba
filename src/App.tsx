@@ -85,7 +85,7 @@ import {
   logout, 
   handleFirestoreError, 
   OperationType 
-} from './firebase';
+} from './lib/firebase';
 import { getDentalAssistantChat, getDentalAssistantInstruction } from './services/geminiService';
 import { 
   onAuthStateChanged, 

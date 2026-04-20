@@ -6,7 +6,7 @@ import {
   doc, 
   Timestamp 
 } from 'firebase/firestore';
-import { db } from '../firebase';
+import { db } from '../lib/firebase';
 import { Upload, FileText, CheckCircle2, AlertCircle, Loader2, Database } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { motion } from 'motion/react';
