@@ -1,0 +1,9 @@
+{
+  "name": "Remix: S Dental Center",
+  "description": "Modern patient management dashboard for dental clinics featuring bulk import, payments, invoicing, and clinical charting.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone",
+    "geolocation"
+  ]
+}
