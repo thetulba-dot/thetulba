@@ -160,6 +160,16 @@ const resources = {
         subtitle: 'Schedule your comprehensive consultation today and discover the possibilities for your smile.',
         button: 'Book Your Appointment',
       },
+      faq: {
+        title: 'Frequently asked questions',
+        subtitle: 'Quick answers to what patients ask us most.',
+        items: [
+          { q: 'Will my treatment hurt?', a: 'We use gentle techniques and modern anesthesia so that treatment is comfortable. Tell us if you feel any discomfort and we will pause right away.' },
+          { q: 'How do I book an appointment?', a: 'Use the Book Your Appointment button on this site, or message us on WhatsApp. Booking in advance keeps your waiting time short.' },
+          { q: 'What are your opening hours?', a: 'We are open Saturday to Thursday, 4:00 PM to 10:00 PM, and closed on Friday.' },
+          { q: 'Do you handle dental emergencies?', a: 'Yes. Contact us on WhatsApp or by phone and we will arrange the earliest available slot for urgent pain or injury.' }
+        ],
+      },
       footer: {
         desc: 'Setting the gold standard in aesthetic dentistry. Our commitment to clinical excellence and patient comfort is unwavering.',
         links: 'Quick Links',
@@ -299,6 +309,16 @@ const resources = {
         title: 'هل أنت مستعد لابتسامتك الجديدة؟',
         subtitle: 'حدد موعد استشارتك الشاملة اليوم واكتشف الاحتمالات لابتسامتك.',
         button: 'احجز موعدك الآن',
+      },
+      faq: {
+        title: 'الأسئلة الشائعة',
+        subtitle: 'إجابات سريعة عن أكثر ما يسأل عنه مرضانا.',
+        items: [
+          { q: 'هل سيكون العلاج مؤلماً؟', a: 'نستخدم تقنيات لطيفة وتخديراً حديثاً ليكون العلاج مريحاً. أخبرنا إذا شعرت بأي انزعاج وسنتوقف فوراً.' },
+          { q: 'كيف أحجز موعداً؟', a: 'استخدم زر احجز موعدك في الموقع أو راسلنا عبر واتساب. الحجز المسبق يقلل وقت الانتظار.' },
+          { q: 'ما هي ساعات العمل؟', a: 'نعمل من السبت إلى الخميس، من 4:00 مساءً حتى 10:00 مساءً، والجمعة إجازة.' },
+          { q: 'هل تستقبلون حالات الطوارئ؟', a: 'نعم. تواصل معنا عبر واتساب أو الهاتف وسنرتب أقرب موعد متاح للألم الشديد أو الإصابات.' }
+        ],
       },
       footer: {
         desc: 'وضع المعايير الذهبية في طب الأسنان التجميلي. التزامنا بالتميز السريري وراحة المريض لا يتزعزع.',
@@ -440,6 +460,16 @@ const resources = {
         subtitle: 'Jadualkan konsultasi komprehensif anda hari ini dan temui kemungkinan untuk senyuman anda.',
         button: 'Tempah Temujanji Anda',
       },
+      faq: {
+        title: 'Soalan lazim',
+        subtitle: 'Jawapan ringkas kepada soalan yang paling kerap ditanya pesakit.',
+        items: [
+          { q: 'Adakah rawatan akan menyakitkan?', a: 'Kami menggunakan teknik lembut dan bius moden supaya rawatan selesa. Beritahu kami jika anda rasa tidak selesa dan kami akan berhenti serta-merta.' },
+          { q: 'Bagaimana untuk membuat temu janji?', a: 'Gunakan butang Tempah Temu Janji di laman ini atau hubungi kami melalui WhatsApp. Tempahan awal memendekkan masa menunggu.' },
+          { q: 'Apakah waktu operasi anda?', a: 'Kami buka Sabtu hingga Khamis, 4:00 PM hingga 10:00 PM, dan tutup pada hari Jumaat.' },
+          { q: 'Adakah anda menguruskan kecemasan pergigian?', a: 'Ya. Hubungi kami melalui WhatsApp atau telefon dan kami akan mengatur slot terawal untuk kesakitan atau kecederaan yang mendesak.' }
+        ],
+      },
       footer: {
         desc: 'Menetapkan standard emas dalam pergigian estetik. Komitmen kami terhadap kecemerlangan klinikal dan keselesaan pesakit adalah tidak berbelah bahagi.',
         links: 'Pautan Pantas',
@@ -580,6 +610,16 @@ const resources = {
         subtitle: 'Jadwalkan konsultasi komprehensif Anda hari ini dan temukan kemungkinan untuk senyum Anda.',
         button: 'Pesan Janji Temu Anda',
       },
+      faq: {
+        title: 'Pertanyaan umum',
+        subtitle: 'Jawaban singkat untuk pertanyaan yang paling sering diajukan pasien.',
+        items: [
+          { q: 'Apakah perawatan akan terasa sakit?', a: 'Kami menggunakan teknik lembut dan anestesi modern agar perawatan nyaman. Beri tahu kami jika Anda merasa tidak nyaman dan kami akan segera berhenti.' },
+          { q: 'Bagaimana cara membuat janji temu?', a: 'Gunakan tombol Buat Janji Temu di situs ini atau hubungi kami lewat WhatsApp. Reservasi lebih awal mempersingkat waktu tunggu.' },
+          { q: 'Jam berapa Anda buka?', a: 'Kami buka Sabtu sampai Kamis, pukul 16.00 hingga 22.00, dan tutup pada hari Jumat.' },
+          { q: 'Apakah Anda menangani kondisi gigi darurat?', a: 'Ya. Hubungi kami lewat WhatsApp atau telepon dan kami akan mengatur jadwal tercepat untuk nyeri atau cedera mendesak.' }
+        ],
+      },
       footer: {
         desc: 'Menetapkan standar emas dalam kedokteran gigi estetik. Komitmen kami terhadap keunggulan klinis dan kenyamanan pasien tidak tergoyahkan.',
         links: 'Tautan Cepat',
@@ -719,6 +759,16 @@ const resources = {
         title: 'พร้อมสำหรับรอยยิ้มใหม่ของคุณหรือยัง?',
         subtitle: 'นัดหมายการปรึกษาแบบครบวงจรวันนี้และค้นพบความเป็นไปได้สำหรับรอยยิ้มของคุณ',
         button: 'จองการนัดหมายของคุณ',
+      },
+      faq: {
+        title: 'คำถามที่พบบ่อย',
+        subtitle: 'คำตอบสั้น ๆ สำหรับคำถามที่คนไข้ถามบ่อยที่สุด',
+        items: [
+          { q: 'การรักษาจะเจ็บไหม', a: 'เราใช้เทคนิคที่นุ่มนวลและยาชาสมัยใหม่เพื่อให้การรักษาสบาย หากรู้สึกไม่สบายโปรดแจ้ง เราจะหยุดทันที' },
+          { q: 'จะนัดหมายได้อย่างไร', a: 'ใช้ปุ่มจองนัดหมายบนเว็บไซต์นี้ หรือส่งข้อความหาเราทาง WhatsApp การจองล่วงหน้าช่วยลดเวลารอ' },
+          { q: 'เปิดให้บริการเวลาใด', a: 'เปิดวันเสาร์ถึงวันพฤหัสบดี เวลา 16:00–22:00 น. และปิดวันศุกร์' },
+          { q: 'รับรักษากรณีฉุกเฉินหรือไม่', a: 'รับ ติดต่อเราทาง WhatsApp หรือโทรศัพท์ เราจะจัดคิวที่เร็วที่สุดสำหรับอาการปวดหรือบาดเจ็บเร่งด่วน' }
+        ],
       },
       footer: {
         desc: 'กำหนดมาตรฐานระดับทองในทันตกรรมเพื่อความงาม ความมุ่งมั่นของเราต่อความเป็นเลิศทางคลินิกและความสะดวกสบายของคนไข้นั้นไม่เปลี่ยนแปลง',

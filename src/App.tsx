@@ -4635,6 +4635,86 @@ const Services = () => {
   );
 };
 
+const FAQSection = () => {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState<number | null>(0);
+  const items = t('faq.items', { returnObjects: true }) as { q: string; a: string }[];
+  if (!Array.isArray(items)) return null;
+  return (
+    <section className="py-32 bg-surface-container-low">
+      <div className="max-w-3xl mx-auto px-6">
+        <div className="text-center mb-16">
+          <h2 className="font-headline text-4xl md:text-5xl mb-6">{t('faq.title')}</h2>
+          <p className="text-on-surface-variant text-lg">{t('faq.subtitle')}</p>
+        </div>
+        <div className="space-y-4">
+          {items.map((item, i) => (
+            <div key={i} className="bg-white border border-surface-variant rounded-3xl overflow-hidden">
+              <button
+                onClick={() => setOpen(open === i ? null : i)}
+                aria-expanded={open === i}
+                className="w-full flex items-center justify-between gap-4 p-6 text-start font-bold text-on-surface"
+              >
+                {item.q}
+                <ChevronDown className={cn("w-5 h-5 shrink-0 text-primary transition-transform", open === i && "rotate-180")} />
+              </button>
+              <AnimatePresence initial={false}>
+                {open === i && (
+                  <motion.div
+                    initial={{ height: 0, opacity: 0 }}
+                    animate={{ height: 'auto', opacity: 1 }}
+                    exit={{ height: 0, opacity: 0 }}
+                    className="overflow-hidden"
+                  >
+                    <p className="px-6 pb-6 text-on-surface-variant leading-relaxed">{item.a}</p>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+};
+
+const FloatingActions = () => {
+  const [showTop, setShowTop] = useState(false);
+  useEffect(() => {
+    const onScroll = () => setShowTop(window.scrollY > 600);
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+  return (
+    <div className="fixed bottom-6 left-6 z-40 flex flex-col gap-3">
+      <AnimatePresence>
+        {showTop && (
+          <motion.button
+            initial={{ opacity: 0, scale: 0.8 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.8 }}
+            onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+            aria-label="Back to top"
+            className="w-12 h-12 rounded-full bg-white text-primary shadow-lg border border-surface-variant flex items-center justify-center hover:scale-110 transition-transform"
+          >
+            <ChevronDown className="w-6 h-6 rotate-180" />
+          </motion.button>
+        )}
+      </AnimatePresence>
+      <a
+        href="https://wa.me/201201212190"
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label="Chat on WhatsApp"
+        className="w-14 h-14 rounded-full bg-green-500 text-white shadow-lg flex items-center justify-center hover:scale-110 transition-transform"
+      >
+        <MessageCircle className="w-7 h-7" />
+      </a>
+    </div>
+  );
+};
+
 const ContactSection = () => {
   const { t } = useTranslation();
   return (
@@ -5190,6 +5270,8 @@ function MainContent() {
                     </div>
                   </section>
 
+                  <FAQSection />
+
                   {/* Final CTA */}
                   <section className="py-20 px-6">
                     <div className="max-w-7xl mx-auto bg-primary-gradient rounded-[48px] p-12 md:p-24 text-center text-white relative overflow-hidden shadow-2xl">
@@ -5275,6 +5357,7 @@ function MainContent() {
           else localStorage.removeItem('app-logo');
         }} 
       />
+      <FloatingActions />
       <ChatAgent />
     </div>
   );
