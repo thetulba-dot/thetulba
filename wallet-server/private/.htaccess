@@ -1,0 +1,2 @@
+# Defence in depth: this folder should be outside the web root. If it is not, block everything.
+Require all denied

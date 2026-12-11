@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# HTTP-level tests against PHP's built-in server: Apple web service, install pages, admin API, guards.
+# Usage: tests/http.sh <certs-dir>      (create certs with tests/make-test-certs.sh)
+set -uo pipefail
+CERTS="$(cd "${1:?usage: http.sh <certs-dir>}" && pwd)"
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+SB="$(mktemp -d)"; PORT=8097; BASE="http://127.0.0.1:$PORT"
+trap 'kill $SRV $SRV2 2>/dev/null; rm -rf "$SB"' EXIT
+mkdir -p "$SB/public" "$SB/private/certs" "$SB/private/storage"
+cp -r "$HERE/public/." "$SB/public/"; cp -r "$HERE/private/src" "$SB/private/src"
+cp "$CERTS/pass.p12" "$CERTS/wwdr.pem" "$CERTS/google-service-account.json" "$SB/private/certs/"
+echo "<?php return '$SB/private';" > "$SB/public/private-path.php"
+cat > "$SB/private/config.php" <<PHP
+<?php return [
+ 'public_url'=>'$BASE','dev_allow_http'=>true,'clinic_name'=>'عيادة','clinic_phone'=>'0100','timezone'=>'Africa/Cairo',
+ 'admin_key'=>'test-admin-key-0123456789-abcdefghij','app_secret'=>'test-app-secret-0123456789-abcdefghij',
+ 'db'=>['driver'=>'sqlite','path'=>'storage/t.sqlite'],'install'=>['ttl_days'=>14,'max_downloads'=>3],
+ 'program'=>['stampsPerVisit'=>1,'rewardAt'=>3,'rewardText'=>'مكافأة','cooldownHours'=>12],
+ 'apple'=>['enabled'=>true,'team_id'=>'TEAM123456','pass_type_id'=>'pass.com.test.clinic','p12_path'=>'certs/pass.p12','p12_password'=>'secret123','wwdr_path'=>'certs/wwdr.pem'],
+ 'google'=>['enabled'=>true,'issuer_id'=>'3388000000012345678','service_account_json'=>'certs/google-service-account.json'],
+];
+PHP
+cp "$HERE/tests/router.php" "$SB/router.php"
+php -S 127.0.0.1:$PORT -t "$SB/public" "$SB/router.php" >"$SB/server.log" 2>&1 & SRV=$!
+sleep 1
+PASS=0; FAIL=0
+t() { if [ "$2" = "$3" ]; then PASS=$((PASS+1)); echo "  ok   $1"; else FAIL=$((FAIL+1)); echo "  FAIL $1 (expected '$3', got '$2')"; fi; }
+tc() { if echo "$2" | grep -q -- "$3"; then PASS=$((PASS+1)); echo "  ok   $1"; else FAIL=$((FAIL+1)); echo "  FAIL $1 (missing '$3' in: ${2:0:200})"; fi; }
+tn() { if ! echo "$2" | grep -q -- "$3"; then PASS=$((PASS+1)); echo "  ok   $1"; else FAIL=$((FAIL+1)); echo "  FAIL $1 (unexpected '$3')"; fi; }
+K='X-Admin-Key: test-admin-key-0123456789-abcdefghij'
+code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+jq_() { python3 -c "import sys,json; d=json.load(sys.stdin); print($1)"; }
+
+echo "== basics + admin guard"
+t "health" "$(code $BASE/health)" 200
+t "admin API without key => 401" "$(code $BASE/api/state)" 401
+t "admin API with wrong key => 401" "$(code -H 'X-Admin-Key: nope' $BASE/api/state)" 401
+t "admin API with key => 200" "$(code -H "$K" $BASE/api/state)" 200
+t "Bearer form also accepted" "$(code -H 'Authorization: Bearer test-admin-key-0123456789-abcdefghij' $BASE/api/state)" 200
+t "unknown route => 404" "$(code $BASE/nope)" 404
+tn "private-path.php leaks nothing (prod: .htaccess denies it)" "$(curl -s $BASE/private-path.php)" "$SB"
+t "config.php not under web root" "$(code $BASE/config.php)" 404
+
+echo "== patients (admin API)"
+R=$(curl -s -H "$K" -H 'Content-Type: application/json' -d '{"name":"<img src=x onerror=alert(1)> أحمد علي","phone":"٠١٠٠١٢٣٤٥٦٧٨"}' $BASE/api/patients)
+ID=$(echo "$R" | jq_ "d['patient']['id']"); INST=$(echo "$R" | jq_ "d['patient']['installUrl']"); CARD=$(echo "$R" | jq_ "d['patient']['cardCode']")
+tc "create returns install URL" "$INST" "$BASE/w/"
+t "duplicate phone => 400" "$(code -H "$K" -H 'Content-Type: application/json' -d '{"name":"x y","phone":"+2010012345678"}' $BASE/api/patients)" 400
+t "bad body => 400" "$(code -H "$K" -H 'Content-Type: application/json' -d '{"name":"","phone":""}' $BASE/api/patients)" 400
+TOKEN="${INST##*/}"
+
+echo "== install page"
+PAGE=$(curl -s "$INST"); t "landing 200" "$(code $INST)" 200
+tc "landing offers Apple" "$PAGE" "apple.pkpass"; tc "landing offers Google" "$PAGE" "/google"
+tn "landing never shows the patient name" "$PAGE" "أحمد"
+tc "CSP header on landing" "$(curl -s -D - -o /dev/null $INST)" "Content-Security-Policy"
+t "unknown install token => 410" "$(code $BASE/w/AAAAAAAAAAAAAAAAAAAAAAAA)" 410
+curl -s -o "$SB/card.pkpass" -D "$SB/h.txt" "$INST/apple.pkpass"
+tc "pkpass content-type" "$(cat $SB/h.txt)" "application/vnd.apple.pkpass"
+t "pkpass is a zip" "$(unzip -tq $SB/card.pkpass >/dev/null 2>&1; echo $?)" 0
+unzip -p "$SB/card.pkpass" pass.json > "$SB/pass.json"
+SERIAL=$(python3 -c "import json;print(json.load(open('$SB/pass.json'))['serialNumber'])")
+AUTH=$(python3 -c "import json;print(json.load(open('$SB/pass.json'))['authenticationToken'])")
+tn "install token not inside pass.json" "$(cat $SB/pass.json)" "$TOKEN"
+LOC=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$INST/google"); tc "google link redirects to pay.google.com/gp/v/save/" "$LOC" "302 https://pay.google.com/gp/v/save/"
+
+echo "== Apple web service"
+TYPE=pass.com.test.clinic; DEV=deviceABC123; PT=$(printf 'ab%.0s' $(seq 1 32))
+REG="$BASE/apple/v1/devices/$DEV/registrations/$TYPE/$SERIAL"
+t "register without auth => 401" "$(code -X POST -H 'Content-Type: application/json' -d "{\"pushToken\":\"$PT\"}" $REG)" 401
+t "register with wrong auth => 401" "$(code -X POST -H 'Authorization: ApplePass wrong' -H 'Content-Type: application/json' -d "{\"pushToken\":\"$PT\"}" $REG)" 401
+t "register with wrong pass type => 401" "$(code -X POST -H "Authorization: ApplePass $AUTH" -H 'Content-Type: application/json' -d "{\"pushToken\":\"$PT\"}" "$BASE/apple/v1/devices/$DEV/registrations/pass.other/$SERIAL")" 401
+t "register bad push token => 400" "$(code -X POST -H "Authorization: ApplePass $AUTH" -H 'Content-Type: application/json' -d '{"pushToken":"zz"}' $REG)" 400
+t "register new => 201" "$(code -X POST -H "Authorization: ApplePass $AUTH" -H 'Content-Type: application/json' -d "{\"pushToken\":\"$PT\"}" $REG)" 201
+t "register again => 200" "$(code -X POST -H "Authorization: ApplePass $AUTH" -H 'Content-Type: application/json' -d "{\"pushToken\":\"$PT\"}" $REG)" 200
+t "install link closed after first registration => 410" "$(code $INST)" 410
+ST=$(curl -s -H "$K" $BASE/api/state)
+t "patient now active on iOS" "$(echo "$ST" | jq_ "[p for p in d['patients'] if p['id']=='$ID'][0]['pass']+'/'+[p for p in d['patients'] if p['id']=='$ID'][0]['platform']")" "active/ios"
+tc "pass_added event logged" "$ST" '"type":"pass_added"'
+LIST=$(curl -s "$BASE/apple/v1/devices/$DEV/registrations/$TYPE?passesUpdatedSince=0")
+tc "updatable list contains the serial" "$LIST" "$SERIAL"
+LU=$(echo "$LIST" | jq_ "d['lastUpdated']")
+t "nothing newer => 204" "$(code "$BASE/apple/v1/devices/$DEV/registrations/$TYPE?passesUpdatedSince=$LU")" 204
+t "unknown device => 204" "$(code "$BASE/apple/v1/devices/unknown/registrations/$TYPE?passesUpdatedSince=0")" 204
+t "get pass without auth => 401" "$(code $BASE/apple/v1/passes/$TYPE/$SERIAL)" 401
+t "get pass with auth => 200" "$(code -H "Authorization: ApplePass $AUTH" $BASE/apple/v1/passes/$TYPE/$SERIAL)" 200
+t "get pass If-Modified-Since in future => 304" "$(code -H "Authorization: ApplePass $AUTH" -H 'If-Modified-Since: Wed, 01 Jan 2200 00:00:00 GMT' $BASE/apple/v1/passes/$TYPE/$SERIAL)" 304
+sleep 0.01
+CI=$(curl -s -H "$K" -H 'Content-Type: application/json' -d "{\"code\":\"$CARD\"}" $BASE/api/checkin)
+tc "check-in stamps" "$CI" '"stamped":true'
+LIST2=$(curl -s "$BASE/apple/v1/devices/$DEV/registrations/$TYPE?passesUpdatedSince=$LU")
+tc "after check-in the pass shows up as updated" "$LIST2" "$SERIAL"
+t "second scan same day => no stamp" "$(curl -s -H "$K" -H 'Content-Type: application/json' -d "{\"code\":\"$CARD\"}" $BASE/api/checkin | jq_ "d['stamped']")" False
+t "install token is NOT accepted as check-in code" "$(code -H "$K" -H 'Content-Type: application/json' -d "{\"code\":\"$TOKEN\"}" $BASE/api/checkin)" 404
+t "log endpoint 200" "$(code -X POST -H 'Content-Type: application/json' -d '{"logs":["x"]}' $BASE/apple/v1/log)" 200
+
+echo "== notification is honest when Apple cannot be reached"
+N=$(curl -s -H "$K" -H 'Content-Type: application/json' -d "{\"patientIds\":[\"$ID\"],\"message\":\"تذكير {الاسم}\"}" $BASE/api/notifications)
+t "no network => status failed (never 'sent')" "$(echo "$N" | jq_ "d['results'][0]['status']")" failed
+t "summary.sent = 0" "$(echo "$N" | jq_ "d['summary']['sent']")" 0
+tc "notify_failed logged" "$(curl -s -H "$K" $BASE/api/state)" '"type":"notify_failed"'
+
+echo "== appointments / program / redeem / reissue"
+t "PATCH appointment ok" "$(code -X PATCH -H "$K" -H 'Content-Type: application/json' -d '{"nextApptAt":4000000000000}' $BASE/api/patients/$ID)" 200
+t "PATCH bad date => 400" "$(code -X PATCH -H "$K" -H 'Content-Type: application/json' -d '{"nextApptAt":5}' $BASE/api/patients/$ID)" 400
+t "redeem before target => 400" "$(code -X POST -H "$K" $BASE/api/patients/$ID/redeem)" 400
+t "program update" "$(curl -s -X PUT -H "$K" -H 'Content-Type: application/json' -d '{"rewardAt":5,"rewardText":"جلسة تنظيف","stampsPerVisit":2,"cooldownHours":0}' $BASE/api/program | jq_ "d['program']['rewardAt']")" 5
+R2=$(curl -s -X POST -H "$K" $BASE/api/patients/$ID/reissue); NEWINST=$(echo "$R2" | jq_ "d['patient']['installUrl']")
+tc "re-issue returns a fresh link" "$NEWINST" "$BASE/w/"; t "new link works" "$(code $NEWINST)" 200
+
+echo "== unregister flips status"
+t "unregister => 200" "$(code -X DELETE -H "Authorization: ApplePass $AUTH" $REG)" 200
+ST=$(curl -s -H "$K" $BASE/api/state)
+t "patient removed" "$(echo "$ST" | jq_ "[p for p in d['patients'] if p['id']=='$ID'][0]['pass']")" removed
+tc "pass_removed event logged" "$ST" '"type":"pass_removed"'
+
+echo "== Google callback is untrusted unless verified"
+SECRET=$(php -r "require '$SB/private/src/Util.php'; echo Util::hmac('test-app-secret-0123456789-abcdefghij','google-callback','v1',32);")
+t "wrong secret => 404" "$(code -X POST -d '{}' $BASE/google/callback/00000000000000000000000000000000)" 404
+t "forged callback => 200 (ack) ..." "$(code -X POST -d '{"signedMessage":"{\"eventType\":\"save\"}"}' $BASE/google/callback/$SECRET)" 200
+ST=$(curl -s -H "$K" $BASE/api/state)
+tc "... but only a log row is written" "$ST" '"type":"callback_unverified"'
+t "... and no patient became android" "$(echo "$ST" | jq_ "len([p for p in d['patients'] if p['platform']=='android'])")" 0
+
+echo "== delete + guard against private folder inside web root"
+t "delete patient" "$(code -X DELETE -H "$K" $BASE/api/patients/$ID)" 200
+mkdir -p "$SB/public2/priv"; cp -r "$SB/private/." "$SB/public2/priv/"; cp "$SB/public/index.php" "$SB/public2/"
+echo "<?php return '$SB/public2/priv';" > "$SB/public2/private-path.php"
+php -S 127.0.0.1:8098 -t "$SB/public2" "$SB/router.php" >/dev/null 2>&1 & SRV2=$!; sleep 1
+G=$(curl -s -w '|%{http_code}' http://127.0.0.1:8098/health)
+tc "refuses to boot when private is inside the web root (503)" "$G" "|503"
+tc "... with a clear Arabic message" "$G" "مجلد private"
+
+echo "== brute force throttle (last: it locks this IP)"
+for i in 1 2 3 4 5; do curl -s -o /dev/null -H 'X-Admin-Key: bad' $BASE/api/state; done
+t "6th attempt with the CORRECT key is locked out => 429" "$(code -H "$K" $BASE/api/state)" 429
+
+echo; echo "$PASS passed, $FAIL failed"; [ $FAIL -eq 0 ]

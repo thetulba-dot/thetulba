@@ -1,0 +1,6 @@
+private/config.php
+private/certs/*
+!private/certs/.gitkeep
+private/storage/*
+!private/storage/.gitkeep
+public/private-path.local.php

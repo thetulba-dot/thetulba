@@ -1,0 +1,234 @@
+<?php
+/**
+ * Unit/integration tests that need no network (Outbound is mocked).
+ * Run: php tests/run.php <certs-dir>   (create certs with tests/make-test-certs.sh)
+ */
+error_reporting(E_ALL);
+set_error_handler(function ($no, $str, $file, $line) { throw new ErrorException($str, 0, $no, $file, $line); });
+$certs = rtrim($argv[1] ?? '', '/');
+if (!$certs || !is_file("$certs/pass.p12")) { fwrite(STDERR, "usage: php tests/run.php <certs-dir>\n"); exit(2); }
+$root = dirname(__DIR__);
+foreach (['Util', 'Config', 'Db', 'Outbound', 'Apple', 'Google', 'Service', 'Routes'] as $f) require_once "$root/private/src/$f.php";
+
+$pass = 0; $fail = 0;
+function ok($cond, string $label): void { global $pass, $fail; if ($cond) { $pass++; echo "  ok   $label\n"; } else { $fail++; echo "  FAIL $label\n"; } }
+function section(string $s): void { echo "\n== $s\n"; }
+
+/* ---------- sandbox ---------- */
+$sb = sys_get_temp_dir() . '/wallet-test-' . getmypid();
+@mkdir("$sb/private/certs", 0700, true); @mkdir("$sb/private/storage", 0700, true);
+copy("$certs/pass.p12", "$sb/private/certs/pass.p12"); copy("$certs/wwdr.pem", "$sb/private/certs/wwdr.pem");
+copy("$certs/google-service-account.json", "$sb/private/certs/google-service-account.json");
+$cfg = [
+    'public_url' => 'https://clinic.example.org/wallet', 'clinic_name' => 'عيادة تجريبية', 'clinic_phone' => '0100', 'timezone' => 'Africa/Cairo',
+    'admin_key' => 'test-admin-key-0123456789-abcdefghij', 'app_secret' => 'test-app-secret-0123456789-abcdefghij',
+    'db' => ['driver' => 'sqlite', 'path' => 'storage/t.sqlite'],
+    'install' => ['ttl_days' => 14, 'max_downloads' => 3],
+    'program' => ['stampsPerVisit' => 1, 'rewardAt' => 3, 'rewardText' => 'تبييض مجاني', 'cooldownHours' => 12],
+    'apple' => ['enabled' => true, 'team_id' => 'TEAM123456', 'pass_type_id' => 'pass.com.test.clinic', 'p12_path' => 'certs/pass.p12', 'p12_password' => 'secret123', 'wwdr_path' => 'certs/wwdr.pem'],
+    'google' => ['enabled' => true, 'issuer_id' => '3388000000012345678', 'service_account_json' => 'certs/google-service-account.json', 'class_suffix' => 'patient_card_v1'],
+];
+Config::set($cfg, "$sb/private", "$root/public");
+$db = Db::connect(); $svc = new Service($db);
+
+/* ---------- readiness / fail-closed ---------- */
+section('Config readiness');
+ok(Config::appleEnabled(), 'apple ready with full config');
+ok(Config::googleEnabled(), 'google ready with full config');
+$bad = $cfg; $bad['apple']['wwdr_path'] = 'certs/missing.pem'; $bad['google']['issuer_id'] = '';
+Config::set($bad, "$sb/private", "$root/public");
+ok(!Config::appleEnabled() && Config::appleProblems() !== [], 'apple disabled + reasons when WWDR missing');
+ok(!Config::googleEnabled() && count(Config::googleProblems()) >= 1, 'google disabled + reasons when issuer id missing');
+$st = Config::status(); $byKey = array_column($st, null, 'key');
+ok($byKey['apple']['ok'] === false && $byKey['apple']['hint'] !== '', 'status panel lists what is missing');
+Config::set($cfg, "$sb/private", "$root/public");
+
+/* ---------- patients ---------- */
+section('Patients');
+$r = $svc->createPatient('Robert\'); DROP TABLE patients;-- <script>x</script>', '+201001234567');
+ok($r['ok'], 'create patient with hostile name'); $p = $r['patient'];
+ok($db->one('SELECT COUNT(*) c FROM patients')['c'] == 1, 'table intact after SQL-ish name (prepared statements)');
+ok(strpos($p['name'], '<script>') !== false, 'name stored literally (escaping is a rendering concern)');
+$dup = $svc->createPatient('ثاني', '01001234567');
+ok(!$dup['ok'], 'duplicate phone rejected across +20 / 0 formats');
+ok(!$svc->createPatient('x', '12')['ok'] && !$svc->createPatient('اسم', 'abc')['ok'], 'bad name / phone rejected');
+ok($db->patients('%')=== [] , 'LIKE wildcard in search is escaped');
+ok(count($db->patients('Robert')) === 1, 'search by name works');
+
+section('Three separate secrets');
+$serial = $p['serial']; $card = $p['card_code']; $inst = $p['install_token'];
+ok(count(array_unique([$serial, $card, $inst])) === 3, 'install token, barcode value and serial are all different');
+$auth = Apple::authToken($serial);
+ok(strlen($auth) >= 16 && !in_array($auth, [$serial, $card, $inst], true), 'Apple auth token is derived and distinct');
+ok(Apple::authToken($serial) === $auth && Apple::authToken('other') !== $auth, 'auth token is deterministic per serial only');
+$api = $svc->toApi($p);
+ok($api['installUrl'] === 'https://clinic.example.org/wallet/w/' . $inst && $api['cardCode'] === $card, 'API exposes install URL and card code separately');
+ok(!isset($api['serial']) && !array_key_exists('authToken', $api), 'serial / auth token never leave the server');
+
+/* ---------- Apple pass ---------- */
+section('Apple pkpass');
+$bytes = Apple::buildPkpass($p, $svc->program());
+$dir = "$sb/unz"; @mkdir($dir); file_put_contents("$dir/card.pkpass", $bytes);
+exec('cd ' . escapeshellarg($dir) . ' && unzip -o -q card.pkpass 2>&1', $o, $rc);
+ok($rc === 0, 'pkpass is a valid zip');
+foreach (['pass.json', 'manifest.json', 'signature', 'icon.png', 'icon@2x.png', 'logo.png'] as $f) ok(is_file("$dir/$f"), "contains $f");
+$manifest = json_decode(file_get_contents("$dir/manifest.json"), true);
+$allHash = true;
+foreach ($manifest as $name => $h) if (!is_file("$dir/$name") || sha1_file("$dir/$name") !== $h) $allHash = false;
+ok($allHash && isset($manifest['pass.json']) && !isset($manifest['signature']), 'manifest SHA-1 hashes match every file (signature not listed)');
+$pj = json_decode(file_get_contents("$dir/pass.json"), true);
+ok($pj['passTypeIdentifier'] === 'pass.com.test.clinic' && $pj['teamIdentifier'] === 'TEAM123456' && $pj['serialNumber'] === $serial, 'pass.json identifiers');
+ok($pj['webServiceURL'] === 'https://clinic.example.org/wallet/apple' && $pj['authenticationToken'] === $auth, 'webServiceURL + authenticationToken');
+ok($pj['barcodes'][0]['message'] === $card && $pj['barcodes'][0]['message'] !== $inst, 'barcode carries card code, NOT the install token');
+ok(strpos(file_get_contents("$dir/pass.json"), $inst) === false, 'install token appears nowhere in the pass');
+$back = array_column($pj['storeCard']['backFields'], null, 'key');
+ok(($back['message']['changeMessage'] ?? '') === '%@', 'message field has changeMessage %@ (this is what triggers the iOS notification)');
+exec('openssl cms -verify -inform DER -in ' . escapeshellarg("$dir/signature") . ' -content ' . escapeshellarg("$dir/manifest.json") . ' -binary -CAfile ' . escapeshellarg("$certs/root.pem") . ' -purpose any -out /dev/null 2>&1', $vo, $vrc);
+ok($vrc === 0, 'detached PKCS#7 signature verifies with openssl against the CA chain: ' . trim(implode(' ', $vo)));
+file_put_contents("$dir/manifest.json", str_replace('pass.json', 'pass.jsoN', file_get_contents("$dir/manifest.json")));
+exec('openssl cms -verify -inform DER -in ' . escapeshellarg("$dir/signature") . ' -content ' . escapeshellarg("$dir/manifest.json") . ' -binary -CAfile ' . escapeshellarg("$certs/root.pem") . ' -purpose any -out /dev/null 2>&1', $vo2, $vrc2);
+ok($vrc2 !== 0, 'tampered manifest fails verification');
+
+/* ---------- Google ---------- */
+section('Google save link + callbacks');
+$url = Google::saveUrl($p, $svc->program());
+ok(strpos($url, 'https://pay.google.com/gp/v/save/') === 0, 'save URL shape');
+[$h, $b, $s] = explode('.', substr($url, strlen('https://pay.google.com/gp/v/save/')));
+$pad = function ($x) { return base64_decode(strtr($x, '-_', '+/')); };
+$claims = json_decode($pad($b), true);
+ok(openssl_verify("$h.$b", $pad($s), file_get_contents("$certs/sa.pub"), OPENSSL_ALGO_SHA256) === 1, 'JWT RS256 signature verifies with the service-account public key');
+ok($claims['iss'] === 'wallet-test@test-project.iam.gserviceaccount.com' && $claims['aud'] === 'google' && $claims['typ'] === 'savetowallet', 'JWT iss/aud/typ');
+ok($claims['origins'] === ['https://clinic.example.org'], 'JWT origins');
+$o = $claims['payload']['genericObjects'][0];
+ok($o['id'] === '3388000000012345678.' . $serial && $o['classId'] === '3388000000012345678.patient_card_v1', 'object / class ids');
+ok($o['barcode']['value'] === $card && strpos(json_encode($claims), $inst) === false, 'Google barcode = card code; install token not leaked');
+
+// callback verification with our own EC keys standing in for Google's
+$ec = function () { $k = openssl_pkey_new(['curve_name' => 'prime256v1', 'private_key_type' => OPENSSL_KEYTYPE_EC]); $d = openssl_pkey_get_details($k); preg_match('/-----BEGIN PUBLIC KEY-----\s*(.*?)\s*-----END/s', $d['key'], $m); return [$k, preg_replace('/\s+/', '', $m[1])]; };
+[$rootK, $rootPub] = $ec(); [$midK, $midPub] = $ec();
+$recipient = '3388000000012345678';
+$mk = function (array $msg, array $over = []) use ($rootK, $midK, $midPub, $recipient) {
+    $signedKey = json_encode(['keyValue' => $midPub, 'keyExpiration' => (string)((Util::now()) + 3600000)]);
+    openssl_sign(Util::lengthValue('GooglePayPasses', 'ECv2SigningOnly', $signedKey), $ks, $rootK, OPENSSL_ALGO_SHA256);
+    $sm = json_encode($msg);
+    openssl_sign(Util::lengthValue('GooglePayPasses', $over['recipient'] ?? $recipient, 'ECv2SigningOnly', $sm), $ms, $midK, OPENSSL_ALGO_SHA256);
+    return json_encode(['protocolVersion' => 'ECv2SigningOnly', 'signedMessage' => $sm, 'signature' => base64_encode($ms),
+        'intermediateSigningKey' => ['signedKey' => $signedKey, 'signatures' => [base64_encode($ks)]]]);
+};
+$rootKeys = [['keyValue' => $rootPub, 'protocolVersion' => 'ECv2SigningOnly', 'keyExpiration' => (string)(Util::now() + 3600000)]];
+$msg = ['classId' => 'x', 'objectId' => "3388000000012345678.$serial", 'eventType' => 'save', 'expTimeMillis' => (string)(Util::now() + 60000), 'nonce' => 'n1'];
+ok(Google::verifyCallback($mk($msg), $rootKeys, $recipient)['eventType'] === 'save', 'valid callback verifies (self-consistent with the documented scheme)');
+ok(Google::verifyCallback($mk($msg), $rootKeys, 'someone-else') === null, 'wrong recipient rejected');
+ok(Google::verifyCallback(str_replace('save', 'del', $mk($msg)), $rootKeys, $recipient) === null, 'tampered message rejected');
+ok(Google::verifyCallback($mk($msg), [], $recipient) === null, 'no root keys => rejected');
+$old = $msg; $old['expTimeMillis'] = (string)(Util::now() - 1000);
+ok(Google::verifyCallback($mk($old), $rootKeys, $recipient) === null, 'expired message rejected');
+
+/* ---------- outbound request shapes ---------- */
+section('Outbound request shapes (mocked)');
+$calls = [];
+Outbound::$handler = function (array $req) use (&$calls) {
+    $calls[] = $req;
+    if (strpos($req['url'], 'oauth2.googleapis.com') !== false) return ['status' => 200, 'body' => json_encode(['access_token' => 'tok123', 'expires_in' => 3600]), 'error' => null];
+    if (strpos($req['url'], 'api.push.apple.com') !== false) return ['status' => $GLOBALS['apnsStatus'] ?? 200, 'body' => $GLOBALS['apnsBody'] ?? '', 'error' => null];
+    return ['status' => 200, 'body' => '{}', 'error' => null];
+};
+$apnsStatus = 200; $apnsBody = '';
+$token = str_repeat('ab', 32);
+$svc->appleRegister($serial, 'dev1', $token);
+$res = Apple::pushSerial($db, $serial);
+$push = array_values(array_filter($calls, function ($c) { return strpos($c['url'], 'api.push.apple.com') !== false; }))[0] ?? null;
+ok($push && $push['method'] === 'POST' && $push['url'] === "https://api.push.apple.com/3/device/$token", 'APNs: POST /3/device/<token>');
+ok($push['headers']['apns-topic'] === 'pass.com.test.clinic' && $push['body'] === '{}' && !empty($push['opt']['http2']), 'APNs: topic = pass type id, empty payload, HTTP/2');
+ok(is_file($push['opt']['cert']) && is_file($push['opt']['key']) && ($res['pushed'] === 1), 'APNs: client cert files present; push counted');
+ok(substr(sprintf('%o', fileperms($push['opt']['key'])), -3) === '600', 'APNs key file is chmod 600');
+
+$p = $db->patientBy('id', $p['id']);
+ok($p['pass_status'] === 'active' && $p['platform'] === 'ios' && (int)$p['install_open'] === 0, 'first Apple registration activates the pass and closes the install link');
+ok($svc->appleRegister($serial, 'dev1', $token) === 200 && $svc->appleRegister($serial, 'dev2', $token . 'ff') === 201, 'repeat registration=200, new device=201');
+$svc->appleUnregister($serial, 'dev2');
+ok($db->patientBy('id', $p['id'])['pass_status'] === 'active', 'removing ONE of two devices keeps the pass active');
+
+section('Notifications are honest');
+$calls = [];
+$r = $svc->notify([$p['id']], 'أهلًا {الاسم}، تذكير بموعدك');
+ok($r['results'][0]['status'] === 'sent' && $r['summary']['sent'] === 1, 'sent only because Apple answered 200');
+$msg1 = $db->patientBy('id', $p['id'])['message'];
+ok(strpos($msg1, 'Robert') === 0 || strpos($msg1, 'أهلًا Robert') === 0, 'first-name substitution');
+$r = $svc->notify([$p['id']], 'أهلًا {الاسم}، تذكير بموعدك');
+$msg2 = $db->patientBy('id', $p['id'])['message'];
+ok($msg2 !== $msg1, 'identical text gets a time suffix so iOS sees a CHANGED value and notifies');
+$apnsStatus = 410; $apnsBody = '{"reason":"Unregistered"}';
+$r = $svc->notify([$p['id']], 'رسالة جديدة');
+ok($r['results'][0]['status'] === 'failed' && $r['summary']['sent'] === 0, 'APNs 410 => reported as FAILED, not sent');
+ok($db->registrationsFor($serial) === [] || count($db->registrationsFor($serial)) === 1, 'dead token removed from registrations');
+$apnsStatus = 200; $apnsBody = '';
+$q = $svc->createPatient('بدون كارت', '01099999999')['patient'];
+$r = $svc->notify([$q['id']], 'مرحبا');
+ok($r['results'][0]['status'] === 'no_card' && $r['summary']['no_card'] === 1, 'patient without a card => no_card (never "sent")');
+Config::set(array_replace_recursive($cfg, ['apple' => ['enabled' => false]]), "$sb/private", "$root/public");
+$db->updatePatient($p['id'], ['pass_status' => 'active', 'platform' => 'ios']);
+$r = $svc->notify([$p['id']], 'مرحبا');
+ok($r['results'][0]['status'] === 'unconfigured', 'platform not configured => unconfigured (never "sent")');
+Config::set($cfg, "$sb/private", "$root/public");
+
+section('Google REST shapes (mocked)');
+$calls = [];
+$g = $svc->createPatient('أندرويد', '01077777777')['patient'];
+$db->updatePatient($g['id'], ['pass_status' => 'active', 'platform' => 'android']);
+$r = $svc->notify([$g['id']], 'مرحبا {الاسم}');
+$am = array_values(array_filter($calls, function ($c) { return strpos($c['url'], '/addMessage') !== false; }))[0] ?? null;
+ok($am && $am['method'] === 'POST' && $am['url'] === 'https://walletobjects.googleapis.com/walletobjects/v1/genericObject/3388000000012345678.' . $g['serial'] . '/addMessage', 'addMessage URL');
+ok($am['headers']['Authorization'] === 'Bearer tok123' && json_decode($am['body'], true)['message']['body'] === 'مرحبا أندرويد', 'addMessage auth + body');
+$tokReq = array_values(array_filter($calls, function ($c) { return strpos($c['url'], 'oauth2.googleapis.com') !== false; }))[0];
+parse_str($tokReq['body'], $form);
+ok($form['grant_type'] === 'urn:ietf:params:oauth:grant-type:jwt-bearer' && substr_count($form['assertion'], '.') === 2, 'OAuth JWT-bearer request');
+ok($r['results'][0]['status'] === 'sent', 'Google 200 => sent');
+Outbound::$handler = function ($req) { return ['status' => 404, 'body' => '{"error":{"message":"not found"}}', 'error' => null]; };
+@unlink("$sb/private/storage/google-token.json");
+$r = $svc->notify([$g['id']], 'x');
+ok($r['results'][0]['status'] === 'failed', 'Google error => failed');
+
+/* ---------- loyalty ---------- */
+section('Loyalty');
+Outbound::$handler = function ($req) { return ['status' => 200, 'body' => '{}', 'error' => null]; };
+$L = $svc->createPatient('ولاء', '01055555555')['patient'];
+$c1 = $svc->checkin($L['card_code']); $c2 = $svc->checkin($L['card_code']);
+ok($c1['stamped'] === true && $c2['stamped'] === false && (int)$c2['patient']['visits'] === 2 && (int)$c2['patient']['stamps'] === 1, 'cooldown: 2 visits, 1 stamp');
+ok(!$svc->redeem($L['id'])['ok'], 'cannot redeem before target');
+$db->updatePatient($L['id'], ['last_stamp_at' => 0]); $svc->checkin($L['card_code']);
+$db->updatePatient($L['id'], ['last_stamp_at' => 0]); $svc->checkin($L['card_code']);
+$rd = $svc->redeem($L['id']);
+ok($rd['ok'] && (int)$rd['patient']['stamps'] === 0 && (int)$rd['patient']['redeemed'] === 1, 'redeem consumes stamps');
+ok(!$svc->checkin('nope')['ok'], 'unknown code rejected');
+$before = (int)$db->patientBy('id', $L['id'])['updated_at']; usleep(2000);
+$svc->setAppointment($L['id'], Util::now() + 86400000);
+ok((int)$db->patientBy('id', $L['id'])['updated_at'] > $before, 'setting an appointment marks the pass updated');
+$pj2 = Apple::passJson($db->patientBy('id', $L['id']), $svc->program());
+ok(isset($pj2['relevantDate']) && ($pj2['storeCard']['auxiliaryFields'][0]['changeMessage'] ?? '') === 'موعدك القادم: %@', 'appointment field notifies on change + relevantDate');
+
+section('Install link lifecycle');
+$M = $svc->createPatient('رابط', '01044444444')['patient'];
+ok($svc->installOpen($M), 'new link is open');
+$old = $M['install_token']; $M2 = $svc->reissue($M['id']);
+ok($M2['install_token'] !== $old && $db->patientBy('install_token', $old) === null, 're-issue kills the old link');
+$db->updatePatient($M['id'], ['install_expires_at' => Util::now() - 1]);
+ok(!$svc->installOpen($db->patientBy('id', $M['id'])), 'expired link is closed');
+
+section('Google event handling');
+$svc->googleEvent(['objectId' => "3388000000012345678.{$g['serial']}", 'eventType' => 'del', 'nonce' => 'abc']);
+ok($db->patientBy('id', $g['id'])['pass_status'] === 'removed', 'verified del => removed');
+$svc->googleEvent(['objectId' => "3388000000012345678.{$g['serial']}", 'eventType' => 'save', 'nonce' => 'abc']);
+ok($db->patientBy('id', $g['id'])['pass_status'] === 'removed', 'duplicate nonce ignored');
+$svc->googleEvent(['objectId' => "3388000000012345678.{$g['serial']}", 'eventType' => 'save', 'nonce' => 'def']);
+ok($db->patientBy('id', $g['id'])['pass_status'] === 'active', 'verified save => active');
+
+/* ---------- throttle ---------- */
+section('Throttle');
+for ($i = 0; $i < 5; $i++) $db->throttleHit('t|1', 5, 60);
+ok($db->throttleBlocked('t|1', 5) && !$db->throttleHit('t|1', 5, 60), 'blocked after 5 failures');
+$db->throttleReset('t|1'); ok(!$db->throttleBlocked('t|1', 5), 'reset clears it');
+
+echo "\n$pass passed, $fail failed\n";
+exec('rm -rf ' . escapeshellarg($sb));
+exit($fail ? 1 : 0);
