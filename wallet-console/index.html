@@ -356,7 +356,7 @@ function updateModeBar() {
   const missing = db.settings.status.filter(x => !x.ok);
   bar.classList.toggle('warn', true);
   bar.hidden = !missing.length;
-  bar.innerHTML = missing.length ? 'لسه في خطوات ناقصة قبل ما الكروت تشتغل <span>— افتح "الإعدادات" وشوف حالة التجهيز. الإشعارات مش هتتبعت لحد ما تخلص.</span>' : '';
+  bar.innerHTML = missing.length ? 'لسه في خطوات ناقصة قبل ما الكروت تشتغل <span>— افتح "الإعدادات" وشوف حالة التجهيز. اللي ناقصه مش هيشتغل (مثلًا لو Google ناقص، إشعارات Android مش هتتبعت).</span>' : '';
 }
 function showLogin(msg) {
   $('.tabs').hidden = true;

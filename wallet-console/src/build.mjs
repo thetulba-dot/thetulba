@@ -9,6 +9,6 @@ const header = '/* QR Code Generator for JavaScript — Copyright (c) 2009 Kazuh
 const out = t.replace('/*QRLIB*/', () => header + lib);
 fs.writeFileSync(path.join(here, '..', 'index.html'), out);
 // the PHP server serves the same file at /admin (it injects window.WALLET_API at <!--WALLET_BOOT-->)
-const adminDir = path.join(here, '..', '..', 'wallet-server', 'public');
+const adminDir = path.join(here, '..', '..', 'wallet-server', 'private');
 if (fs.existsSync(adminDir)) fs.writeFileSync(path.join(adminDir, 'admin.html'), out);
 console.log('built', out.length, 'bytes');

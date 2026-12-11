@@ -19,7 +19,7 @@ const ok = (n, c, extra) => { c ? pass++ : fail++; console.log((c ? '  ok   ' : 
   ok('tabs hidden before login', !(await page.locator('.tabs').isVisible()));
   ok('no demo banner in server mode', !(await page.locator('#modeBar').isVisible()));
   const apiVar = await page.evaluate(() => window.WALLET_API);
-  ok('WALLET_API injected', apiVar === BASE + '/api', apiVar);
+  ok('WALLET_API injected', apiVar === '/api', apiVar);
 
   await page.fill('.login input', 'wrong-key'); await page.click('.login button');
   await page.waitForSelector('.login .err:not([hidden])');

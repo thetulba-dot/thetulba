@@ -209,9 +209,9 @@ final class Routes
     /* ================= admin ================= */
     private static function adminPage(): void
     {
-        $f = Config::$publicDir . '/admin.html';
+        $f = Config::$privateDir . '/admin.html'; // lives in private/: never reachable as a static file
         if (!is_file($f)) { http_response_code(404); echo 'admin.html missing'; return; }
-        $boot = '<script>window.WALLET_API=' . json_encode(Config::publicUrl() . '/api') . ';</script>';
+        $boot = '<script>window.WALLET_API=' . json_encode(Config::basePath() . '/api') . ';</script>';
         $html = str_replace('<!--WALLET_BOOT-->', $boot, (string)file_get_contents($f));
         header('Content-Type: text/html; charset=utf-8');
         header("Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");

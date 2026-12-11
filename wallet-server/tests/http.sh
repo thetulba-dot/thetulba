@@ -7,7 +7,7 @@ HERE="$(cd "$(dirname "$0")/.." && pwd)"
 SB="$(mktemp -d)"; PORT=8097; BASE="http://127.0.0.1:$PORT"
 trap 'kill $SRV $SRV2 2>/dev/null; rm -rf "$SB"' EXIT
 mkdir -p "$SB/public" "$SB/private/certs" "$SB/private/storage"
-cp -r "$HERE/public/." "$SB/public/"; cp -r "$HERE/private/src" "$SB/private/src"
+cp -r "$HERE/public/." "$SB/public/"; cp -r "$HERE/private/src" "$SB/private/src"; cp "$HERE/private/admin.html" "$SB/private/admin.html"
 cp "$CERTS/pass.p12" "$CERTS/wwdr.pem" "$CERTS/google-service-account.json" "$SB/private/certs/"
 echo "<?php return '$SB/private';" > "$SB/public/private-path.php"
 cat > "$SB/private/config.php" <<PHP
@@ -25,8 +25,8 @@ php -S 127.0.0.1:$PORT -t "$SB/public" "$SB/router.php" >"$SB/server.log" 2>&1 &
 sleep 1
 PASS=0; FAIL=0
 t() { if [ "$2" = "$3" ]; then PASS=$((PASS+1)); echo "  ok   $1"; else FAIL=$((FAIL+1)); echo "  FAIL $1 (expected '$3', got '$2')"; fi; }
-tc() { if echo "$2" | grep -q -- "$3"; then PASS=$((PASS+1)); echo "  ok   $1"; else FAIL=$((FAIL+1)); echo "  FAIL $1 (missing '$3' in: ${2:0:200})"; fi; }
-tn() { if ! echo "$2" | grep -q -- "$3"; then PASS=$((PASS+1)); echo "  ok   $1"; else FAIL=$((FAIL+1)); echo "  FAIL $1 (unexpected '$3')"; fi; }
+tc() { if grep -q -- "$3" <<<"$2"; then PASS=$((PASS+1)); echo "  ok   $1"; else FAIL=$((FAIL+1)); echo "  FAIL $1 (missing '$3' in: ${2:0:200})"; fi; }
+tn() { if ! grep -q -- "$3" <<<"$2"; then PASS=$((PASS+1)); echo "  ok   $1"; else FAIL=$((FAIL+1)); echo "  FAIL $1 (unexpected '$3')"; fi; }
 K='X-Admin-Key: test-admin-key-0123456789-abcdefghij'
 code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
 jq_() { python3 -c "import sys,json; d=json.load(sys.stdin); print($1)"; }
@@ -38,6 +38,9 @@ t "admin API with wrong key => 401" "$(code -H 'X-Admin-Key: nope' $BASE/api/sta
 t "admin API with key => 200" "$(code -H "$K" $BASE/api/state)" 200
 t "Bearer form also accepted" "$(code -H 'Authorization: Bearer test-admin-key-0123456789-abcdefghij' $BASE/api/state)" 200
 t "unknown route => 404" "$(code $BASE/nope)" 404
+tn "admin.html is not a static file in public/" "$(curl -s $BASE/admin.html)" "WALLET_BOOT"
+t "admin.html not served statically => 404" "$(code $BASE/admin.html)" 404
+tc "/admin injects a same-origin API path" "$(curl -s $BASE/admin)" 'WALLET_API="\\/api"'
 tn "private-path.php leaks nothing (prod: .htaccess denies it)" "$(curl -s $BASE/private-path.php)" "$SB"
 t "config.php not under web root" "$(code $BASE/config.php)" 404
 

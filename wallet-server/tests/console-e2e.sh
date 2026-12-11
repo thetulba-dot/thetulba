@@ -7,7 +7,7 @@ HERE="$(cd "$(dirname "$0")/.." && pwd)"
 SB="$(mktemp -d)"; PORT=8098; BASE="http://127.0.0.1:$PORT"
 trap 'kill $SRV 2>/dev/null; rm -rf "$SB"' EXIT
 mkdir -p "$SB/public" "$SB/private/certs" "$SB/private/storage"
-cp -r "$HERE/public/." "$SB/public/"; cp -r "$HERE/private/src" "$SB/private/src"
+cp -r "$HERE/public/." "$SB/public/"; cp -r "$HERE/private/src" "$SB/private/src"; cp "$HERE/private/admin.html" "$SB/private/admin.html"
 cp "$CERTS/pass.p12" "$CERTS/wwdr.pem" "$CERTS/google-service-account.json" "$SB/private/certs/"
 echo "<?php return '$SB/private';" > "$SB/public/private-path.php"
 cat > "$SB/private/config.php" <<PHP
