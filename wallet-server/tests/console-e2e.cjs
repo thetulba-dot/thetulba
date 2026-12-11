@@ -1,0 +1,138 @@
+const { chromium } = require('playwright');
+const { execSync } = require('child_process');
+const fs = require('fs');
+const BASE = process.env.BASE, SB = process.env.SB, KEY = 'test-admin-key-0123456789-abcdefghij';
+let pass = 0, fail = 0;
+const ok = (n, c, extra) => { c ? pass++ : fail++; console.log((c ? '  ok   ' : '  FAIL ') + n + (c ? '' : ' :: ' + extra)); };
+
+(async () => {
+  const browser = await chromium.launch();
+  const ctx = await browser.newContext({ viewport: { width: 1100, height: 900 } });
+  const page = await ctx.newPage();
+  const errors = [], external = [];
+  page.on('pageerror', e => errors.push(String(e)));
+  page.on('console', m => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errors.push(m.text()); });
+  page.on('request', r => { if (!r.url().startsWith(BASE) && !r.url().startsWith('data:') && !r.url().startsWith('blob:')) external.push(r.url()); });
+
+  await page.goto(BASE + '/admin');
+  ok('login form shown', await page.locator('.login').count() === 1);
+  ok('tabs hidden before login', !(await page.locator('.tabs').isVisible()));
+  ok('no demo banner in server mode', !(await page.locator('#modeBar').isVisible()));
+  const apiVar = await page.evaluate(() => window.WALLET_API);
+  ok('WALLET_API injected', apiVar === BASE + '/api', apiVar);
+
+  await page.fill('.login input', 'wrong-key'); await page.click('.login button');
+  await page.waitForSelector('.login .err:not([hidden])');
+  ok('wrong key rejected', /غير صحيح/.test(await page.textContent('.login .err')));
+  ok('no clinic data in page before login', (await page.content()).indexOf('عيادة الاختبار') < 0);
+
+  await page.fill('.login input', KEY); await page.click('.login button');
+  await page.waitForSelector('.add-form');
+  ok('logged in, patients view', true);
+  ok('key kept only in sessionStorage', await page.evaluate(() => !localStorage.getItem('wallet-console.v1') && sessionStorage.getItem('wallet-admin-key') !== null));
+  ok('clinic name from server', (await page.textContent('#clinicName')) === 'عيادة الاختبار');
+
+  // add patient (hostile name)
+  await page.fill('input[name=name]', '<img src=x onerror=alert(1)> سارة');
+  await page.fill('input[name=phone]', '+201001234567');
+  await page.click('.add-form button[type=submit]');
+  await page.waitForSelector('#detail h2');
+  ok('XSS name escaped', (await page.locator('#detail h2 img').count()) === 0);
+  const link = (await page.textContent('#detail .link')).trim();
+  ok('install link from server', link.startsWith(BASE + '/w/'), link);
+  ok('no demo simulation panel', (await page.locator('.sim').count()) === 0);
+  ok('send disabled until card exists', await page.locator('#one .send').isDisabled());
+  const qrCount = await page.locator('.qr-box svg').count();
+  ok('QR present', qrCount === 1);
+
+  // the pass barcode must be the card code, not the install token
+  const st = await (await fetch(BASE + '/api/state', { headers: { 'X-Admin-Key': KEY } })).json();
+  const p = st.patients[0], token = link.split('/').pop();
+  ok('card code != install token', p.cardCode && p.cardCode !== token);
+  ok('install token absent from pass barcode area', !(await page.innerHTML('.pass-code')).includes(token));
+
+  // duplicate phone message comes locally
+  await page.fill('input[name=name]', 'ثاني'); await page.fill('input[name=phone]', '01001234567');
+  await page.click('.add-form button[type=submit]');
+  ok('duplicate phone blocked', /مسجّل قبل كده/.test(await page.textContent('.add-form .err')));
+
+  // check-in by card code via the console
+  await page.fill('#checkin', p.cardCode); await page.press('#checkin', 'Enter');
+  await page.waitForFunction(() => /اتسجّل حضور/.test(document.querySelector('#toast').textContent));
+  let s2 = await (await fetch(BASE + '/api/state', { headers: { 'X-Admin-Key': KEY } })).json();
+  ok('check-in recorded on server', s2.patients[0].visits === 1 && s2.patients[0].stamps === 1);
+  await page.fill('#checkin', token); await page.press('#checkin', 'Enter');
+  await page.waitForFunction(() => /مش مسجّل/.test(document.querySelector('#toast').textContent));
+  s2 = await (await fetch(BASE + '/api/state', { headers: { 'X-Admin-Key': KEY } })).json();
+  ok('install token is NOT accepted as card code (visits unchanged)', s2.patients[0].visits === 1);
+
+  // second visit -> reward ready -> redeem
+  await page.fill('#checkin', p.cardCode); await page.press('#checkin', 'Enter');
+  await page.waitForTimeout(400);
+  await page.click('.pitem');
+  await page.waitForSelector('[data-act=redeem]:not([disabled])');
+  await page.click('[data-act=redeem]');
+  await page.waitForFunction(() => /اتصرفت/.test(document.querySelector('#toast').textContent));
+  s2 = await (await fetch(BASE + '/api/state', { headers: { 'X-Admin-Key': KEY } })).json();
+  ok('redeem consumed stamps', s2.patients[0].redeemed === 1 && s2.patients[0].stamps === 0);
+
+  // appointment
+  await page.fill('#appt', '2030-01-15T10:30'); await page.dispatchEvent('#appt', 'change');
+  await page.waitForFunction(() => /اتحفظ الموعد/.test(document.querySelector('#toast').textContent));
+  s2 = await (await fetch(BASE + '/api/state', { headers: { 'X-Admin-Key': KEY } })).json();
+  ok('appointment saved', !!s2.patients[0].nextApptAt);
+
+  // real Apple registration (as a phone would) -> card becomes active
+  execSync(`curl -s -o ${SB}/c.pkpass ${link}/apple.pkpass`);
+  const pj = JSON.parse(execSync(`unzip -p ${SB}/c.pkpass pass.json`).toString());
+  const code = execSync(`curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Authorization: ApplePass ${pj.authenticationToken}' -H 'Content-Type: application/json' -d '{"pushToken":"${'ab'.repeat(32)}"}' ${BASE}/apple/v1/devices/dev1/registrations/${pj.passTypeIdentifier}/${pj.serialNumber}`).toString();
+  ok('device registration 201', code === '201', code);
+
+  // reload: session restores from sessionStorage
+  await page.reload(); await page.waitForSelector('.add-form');
+  await page.click('.pitem');
+  await page.waitForSelector('#one .send');
+  ok('install link closed after device registered', /اتقفل/.test(await page.textContent('.qr-box')) && (await page.locator('[data-act=reissue]').count()) >= 1);
+
+  // honest sending: no network to Apple -> must NOT say "sent"
+  await page.fill('#one textarea', 'أهلًا {الاسم}، موعدك غدًا.');
+  ok('send enabled with text', !(await page.locator('#one .send').isDisabled()));
+  page.once('dialog', d => d.accept());
+  await page.click('#one .send');
+  await page.waitForFunction(() => /اتبعت: \d/.test(document.querySelector('#toast').textContent), null, { timeout: 30000 });
+  const t = await page.textContent('#toast');
+  ok('result reports failure honestly (no network)', /اتبعت: 0/.test(t) && /فشل: 1/.test(t), t);
+  ok('per-patient failure listed', /فشل/.test(await page.textContent('#one .results')));
+
+  // reissue
+  page.once('dialog', d => d.accept());
+  await page.click('[data-act=reissue]');
+  await page.waitForFunction(() => /رابط جديد/.test(document.querySelector('#toast').textContent));
+  ok('re-issued link shown', (await page.textContent('#detail .link')).includes('/w/'));
+
+  // settings
+  await page.click('[data-tab=settings]');
+  await page.waitForSelector('.status-list');
+  const stTxt = await page.textContent('.status-list');
+  ok('status checklist shows Google as missing', /Google/.test(stTxt) && (await page.locator('.status-list li:not(.ok)').count()) >= 1);
+  ok('no import/export/wipe in server mode', (await page.locator('#imp, #wipe, #exp').count()) === 0);
+  await page.fill('#p-at', '5'); await page.click('#p-save');
+  await page.waitForFunction(() => /اتحفظ برنامج/.test(document.querySelector('#toast').textContent));
+  s2 = await (await fetch(BASE + '/api/state', { headers: { 'X-Admin-Key': KEY } })).json();
+  ok('program saved on server', s2.settings.program.rewardAt === 5);
+
+  // activity
+  await page.click('[data-tab=activity]'); await page.waitForSelector('.strip');
+  ok('activity shows server events, no demo tag', (await page.locator('.tl li').count()) > 3 && (await page.locator('.tl .tag').count()) === 0);
+  ok('failed notification logged', /فشل إرسال إشعار/.test(await page.textContent('.tl')));
+
+  // logout
+  await page.click('[data-tab=settings]'); await page.click('#logout');
+  ok('logout returns to login', await page.locator('.login').count() === 1);
+
+  ok('zero external requests', external.length === 0, external.join(','));
+  ok('zero console errors', errors.length === 0, errors.join(' | '));
+  await browser.close();
+  console.log(`\n${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+})().catch(e => { console.error('E2E CRASH', e); process.exit(2); });
