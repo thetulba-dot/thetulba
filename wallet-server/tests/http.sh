@@ -52,6 +52,14 @@ t "duplicate phone => 400" "$(code -H "$K" -H 'Content-Type: application/json' -
 t "bad body => 400" "$(code -H "$K" -H 'Content-Type: application/json' -d '{"name":"","phone":""}' $BASE/api/patients)" 400
 TOKEN="${INST##*/}"
 
+echo "== treatment-completion gift (API)"
+t "gift: unknown patient => 404" "$(code -X POST -H "$K" $BASE/api/patients/nope0000/complete)" 404
+t "gift: redeem before grant => 400" "$(code -X POST -H "$K" $BASE/api/patients/$ID/complete/redeem)" 400
+t "gift: grant => 200" "$(code -X POST -H "$K" $BASE/api/patients/$ID/complete)" 200
+t "gift: double grant => 400" "$(code -X POST -H "$K" $BASE/api/patients/$ID/complete)" 400
+t "gift: cancel => 200" "$(code -X POST -H "$K" $BASE/api/patients/$ID/complete/cancel)" 200
+t "gift: needs admin key" "$(code -X POST $BASE/api/patients/$ID/complete)" 401
+
 echo "== install page"
 PAGE=$(curl -s "$INST"); t "landing 200" "$(code $INST)" 200
 tc "landing offers Apple" "$PAGE" "apple.pkpass"; tc "landing offers Google" "$PAGE" "/google"

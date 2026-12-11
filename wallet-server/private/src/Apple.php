@@ -24,6 +24,11 @@ final class Apple
             'key' => 'reward', 'label' => $reward ? 'المكافأة جاهزة' : 'المكافأة',
             'value' => (string)$program['rewardText'],
         ]];
+        // One-time gift for finishing treatment. Deliberately no changeMessage and a neutral label:
+        // nothing about treatment ever reaches the lock screen.
+        if (($p['completion_status'] ?? 'none') === 'ready') {
+            $secondary[] = ['key' => 'gift', 'label' => 'هدية خاصة جاهزة', 'value' => (string)($program['completionRewardText'] ?? '')];
+        }
         $pass = [
             'formatVersion' => 1,
             'passTypeIdentifier' => self::passTypeId(),
@@ -54,7 +59,7 @@ final class Apple
                     ['key' => 'message', 'label' => 'آخر رسالة من العيادة', 'value' => (string)$p['message'], 'changeMessage' => '%@'],
                     ['key' => 'contact', 'label' => 'تواصل معنا', 'value' => (string)Config::get('clinic_phone', '')],
                     ['key' => 'terms', 'label' => 'شروط البرنامج',
-                        'value' => 'ختم واحد لكل زيارة. ' . $program['rewardAt'] . ' أختام = ' . $program['rewardText'] . '.'],
+                        'value' => $program['stampsPerVisit'] . ' ختم لكل زيارة. ' . $program['rewardAt'] . ' أختام = ' . $program['rewardText'] . '.'],
                 ],
             ],
         ];

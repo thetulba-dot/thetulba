@@ -250,7 +250,7 @@ final class Routes
                 if (!$r['ok']) { Util::json(['error' => $r['error']], 400); return; }
                 Util::json(['patient' => $svc->toApi($r['patient'])], 201); return;
             }
-            if (preg_match('#^/patients/([A-Za-z0-9_-]{6,64})(/reissue|/redeem)?$#', $rest, $m)) {
+            if (preg_match('#^/patients/([A-Za-z0-9_-]{6,64})(/reissue|/redeem|/complete|/complete/redeem|/complete/cancel)?$#', $rest, $m)) {
                 $id = $m[1]; $sub = $m[2] ?? '';
                 if ($method === 'DELETE' && $sub === '') { $db->deletePatient($id); Util::json(['ok' => true]); return; }
                 if ($method === 'PATCH' && $sub === '') {
@@ -263,6 +263,11 @@ final class Routes
                 if ($method === 'POST' && $sub === '/reissue') {
                     $p = $svc->reissue($id);
                     $p ? Util::json(['patient' => $svc->toApi($p)]) : Util::json(['error' => 'غير موجود'], 404); return;
+                }
+                if ($method === 'POST' && in_array($sub, ['/complete', '/complete/redeem', '/complete/cancel'], true)) {
+                    $fn = ['/complete' => 'completeTreatment', '/complete/redeem' => 'redeemCompletion', '/complete/cancel' => 'cancelCompletion'][$sub];
+                    $r = $svc->$fn($id);
+                    $r['ok'] ? Util::json(['patient' => $svc->toApi($r['patient'])]) : Util::json(['error' => $r['error']], $r['code']); return;
                 }
                 if ($method === 'POST' && $sub === '/redeem') {
                     $r = $svc->redeem($id);

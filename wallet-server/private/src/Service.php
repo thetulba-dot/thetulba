@@ -19,6 +19,7 @@ final class Service
             'rewardAt' => Util::clamp($d['rewardAt'] ?? 10, 2, 50, 10),
             'rewardText' => Util::cleanText((string)($d['rewardText'] ?? 'خصم على زيارتك القادمة'), 80) ?: 'خصم على زيارتك القادمة',
             'cooldownHours' => Util::clamp($d['cooldownHours'] ?? 12, 0, 168, 12),
+            'completionRewardText' => Util::cleanText((string)($d['completionRewardText'] ?? 'جلسة تنظيف مجانية'), 80) ?: 'جلسة تنظيف مجانية',
         ];
     }
     public function program(): array
@@ -26,19 +27,20 @@ final class Service
         $saved = $this->db->getSetting('program');
         return is_array($saved) ? array_merge($this->defaultProgram(), $this->sanitizeProgram($saved)) : $this->defaultProgram();
     }
-    public function sanitizeProgram(array $in): array
+    public function sanitizeProgram(array $in, ?array $base = null): array
     {
-        $d = $this->defaultProgram();
+        $d = $base ?? $this->defaultProgram();
         return [
             'stampsPerVisit' => Util::clamp($in['stampsPerVisit'] ?? $d['stampsPerVisit'], 1, 5, $d['stampsPerVisit']),
             'rewardAt' => Util::clamp($in['rewardAt'] ?? $d['rewardAt'], 2, 50, $d['rewardAt']),
             'rewardText' => Util::cleanText((string)($in['rewardText'] ?? ''), 80) ?: $d['rewardText'],
             'cooldownHours' => Util::clamp($in['cooldownHours'] ?? $d['cooldownHours'], 0, 168, $d['cooldownHours']),
+            'completionRewardText' => Util::cleanText((string)($in['completionRewardText'] ?? ''), 80) ?: $d['completionRewardText'],
         ];
     }
     public function saveProgram(array $in): array
     {
-        $p = $this->sanitizeProgram($in);
+        $p = $this->sanitizeProgram($in, $this->program());
         $this->db->setSetting('program', $p);
         // the pass shows the program: refresh every pass so the card matches
         foreach ($this->db->all("SELECT id FROM patients WHERE pass_status = 'active'") as $r) $this->touch($r['id'], false);
@@ -66,6 +68,8 @@ final class Service
             'visits' => (int)$p['visits'], 'lastVisitAt' => $n($p['last_visit_at']), 'lastNotifAt' => $n($p['last_notif_at']),
             'stamps' => (int)$p['stamps'], 'redeemed' => (int)$p['redeemed'], 'lastStampAt' => $n($p['last_stamp_at']),
             'nextApptAt' => $n($p['next_appt_at']),
+            'completion' => in_array($p['completion_status'], ['none', 'ready', 'redeemed'], true) ? $p['completion_status'] : 'none',
+            'treatmentDoneAt' => $n($p['treatment_done_at']), 'completionsRedeemed' => (int)$p['completions_redeemed'],
         ];
     }
     public function state(): array
@@ -153,6 +157,39 @@ final class Service
         $this->db->updatePatient($id, ['stamps' => (int)$p['stamps'] - $pr['rewardAt'], 'redeemed' => (int)$p['redeemed'] + 1]);
         $this->db->logEvent('reward_redeemed', $p, $pr['rewardText']);
         $this->touch($id, false);
+        return ['ok' => true, 'patient' => $this->db->patientBy('id', $id)];
+    }
+
+    /* ---------- treatment-completion reward (one-time, separate from stamps) ---------- */
+    public function completeTreatment(string $id): array
+    {
+        $p = $this->db->patientBy('id', $id);
+        if (!$p) return ['ok' => false, 'code' => 404, 'error' => 'المريض مش موجود.'];
+        if ($p['completion_status'] === 'ready') return ['ok' => false, 'code' => 400, 'error' => 'هدية إنهاء العلاج اتسجّلت قبل كده ولسه ما اتصرفتش.'];
+        $this->db->updatePatient($id, ['completion_status' => 'ready', 'treatment_done_at' => Util::now()]);
+        $this->db->logEvent('treatment_completed', $p, $this->program()['completionRewardText']);
+        $this->touch($id, true);
+        return ['ok' => true, 'patient' => $this->db->patientBy('id', $id)];
+    }
+    public function redeemCompletion(string $id): array
+    {
+        $p = $this->db->patientBy('id', $id);
+        if (!$p) return ['ok' => false, 'code' => 404, 'error' => 'المريض مش موجود.'];
+        if ($p['completion_status'] !== 'ready') return ['ok' => false, 'code' => 400, 'error' => 'مفيش هدية إنهاء علاج جاهزة للصرف.'];
+        $this->db->updatePatient($id, ['completion_status' => 'redeemed', 'completions_redeemed' => (int)$p['completions_redeemed'] + 1]);
+        $this->db->logEvent('completion_redeemed', $p, $this->program()['completionRewardText']);
+        $this->touch($id, true);
+        return ['ok' => true, 'patient' => $this->db->patientBy('id', $id)];
+    }
+    /** Undo a mistaken grant (only while it has not been redeemed). */
+    public function cancelCompletion(string $id): array
+    {
+        $p = $this->db->patientBy('id', $id);
+        if (!$p) return ['ok' => false, 'code' => 404, 'error' => 'المريض مش موجود.'];
+        if ($p['completion_status'] !== 'ready') return ['ok' => false, 'code' => 400, 'error' => 'مفيش هدية جاهزة عشان تتلغي.'];
+        $this->db->updatePatient($id, ['completion_status' => (int)$p['completions_redeemed'] > 0 ? 'redeemed' : 'none', 'treatment_done_at' => null]);
+        $this->db->logEvent('completion_cancelled', $p, '');
+        $this->touch($id, true);
         return ['ok' => true, 'patient' => $this->db->patientBy('id', $id)];
     }
 

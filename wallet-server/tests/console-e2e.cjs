@@ -76,6 +76,20 @@ const ok = (n, c, extra) => { c ? pass++ : fail++; console.log((c ? '  ok   ' : 
   s2 = await (await fetch(BASE + '/api/state', { headers: { 'X-Admin-Key': KEY } })).json();
   ok('redeem consumed stamps', s2.patients[0].redeemed === 1 && s2.patients[0].stamps === 0);
 
+  // treatment-completion gift through the admin UI
+  page.once('dialog', d => d.accept());
+  await page.click('[data-act=gift-grant]');
+  await page.waitForFunction(() => /اتسجّلت الهدية/.test(document.querySelector('#toast').textContent));
+  s2 = await (await fetch(BASE + '/api/state', { headers: { 'X-Admin-Key': KEY } })).json();
+  ok('gift granted on server', s2.patients[0].completion === 'ready');
+  ok('gift toast does not claim a notification', !/اتبعت/.test(await page.textContent('#toast')));
+  ok('gift on card preview', (await page.textContent('.pass')).includes('هدية خاصة جاهزة'));
+  page.once('dialog', d => d.accept());
+  await page.click('[data-act=gift-redeem]');
+  await page.waitForFunction(() => /اتصرفت الهدية/.test(document.querySelector('#toast').textContent));
+  s2 = await (await fetch(BASE + '/api/state', { headers: { 'X-Admin-Key': KEY } })).json();
+  ok('gift redeemed on server', s2.patients[0].completion === 'redeemed' && s2.patients[0].completionsRedeemed === 1);
+
   // appointment
   await page.fill('#appt', '2030-01-15T10:30'); await page.dispatchEvent('#appt', 'change');
   await page.waitForFunction(() => /اتحفظ الموعد/.test(document.querySelector('#toast').textContent));
@@ -116,10 +130,14 @@ const ok = (n, c, extra) => { c ? pass++ : fail++; console.log((c ? '  ok   ' : 
   const stTxt = await page.textContent('.status-list');
   ok('status checklist shows Google as missing', /Google/.test(stTxt) && (await page.locator('.status-list li:not(.ok)').count()) >= 1);
   ok('no import/export/wipe in server mode', (await page.locator('#imp, #wipe, #exp').count()) === 0);
+  await page.fill('#p-gift', 'تلميع مجاني'); await page.click('#p-save');
+  await page.waitForFunction(() => /اتحفظ برنامج/.test(document.querySelector('#toast').textContent));
+  await page.evaluate(() => { document.querySelector('#toast').innerHTML = ''; });
   await page.fill('#p-at', '5'); await page.click('#p-save');
   await page.waitForFunction(() => /اتحفظ برنامج/.test(document.querySelector('#toast').textContent));
   s2 = await (await fetch(BASE + '/api/state', { headers: { 'X-Admin-Key': KEY } })).json();
   ok('program saved on server', s2.settings.program.rewardAt === 5);
+  ok('gift text survives saving other fields', s2.settings.program.completionRewardText === 'تلميع مجاني');
 
   // activity
   await page.click('[data-tab=activity]'); await page.waitForSelector('.strip');

@@ -15,19 +15,23 @@ Use dummy patients only until it is connected to the real system.
 - Behavior view: card adoption %, removals, visits, notifications, event log.
 - JSON backup export / import.
 
-## Connecting later (backend-neutral contract)
-The page keeps all state in one object (`db`) and persists with `save()`. To connect, replace
-the data calls with HTTP calls to the endpoints below (any language/host). Not implemented yet.
+## Server mode (implemented in `../wallet-server`)
+The same file is served by the PHP server at `/admin` (from `wallet-server/private/admin.html`;
+`node src/build.mjs` writes both). The server injects `window.WALLET_API`; the page then logs in with
+the admin key (`X-Admin-Key`, kept in sessionStorage) and uses the API below instead of localStorage.
 
 | Purpose | Request |
 |---|---|
-| List / create patient | `GET/POST /api/patients` → `{id,name,phone,token,pass,platform,visits,...}` |
-| Delete patient | `DELETE /api/patients/:id` |
-| Wallet add page (QR target) | `GET /w/:token` → iOS: serve signed `.pkpass`; Android: redirect to Google Wallet "save" link |
-| Apple PassKit web service | `POST/DELETE /v1/devices/:dev/registrations/:passType/:serial`, `GET /v1/devices/:dev/registrations/:passType?passesUpdatedSince=`, `GET /v1/passes/:passType/:serial`, `POST /v1/log` |
-| Send notification | `POST /api/notifications` `{patientIds:[], message}` → updates the pass field that has `changeMessage` (Apple) / `addMessage` (Google) |
-| Behavior events | `GET /api/events` (pass_added, pass_removed, visit, notification) |
-| Check-in scan | `POST /api/checkin` `{token}` |
+| Everything for the page | `GET /api/state` → `{settings:{clinicName,baseUrl,program,platforms,status}, patients:[...], events:[...]}` |
+| Create patient | `POST /api/patients` `{name,phone}` → `{patient:{id,name,phone,cardCode,installUrl,pass,platform,visits,stamps,redeemed,completion,treatmentDoneAt,completionsRedeemed,nextApptAt,...}}` |
+| Delete / set appointment | `DELETE /api/patients/:id`, `PATCH /api/patients/:id` `{nextApptAt}` |
+| New install link | `POST /api/patients/:id/reissue` |
+| Redeem stamps reward | `POST /api/patients/:id/redeem` |
+| Treatment-completion gift | `POST /api/patients/:id/complete`, `.../complete/redeem`, `.../complete/cancel` (400 on a wrong state) |
+| Check-in scan | `POST /api/checkin` `{code}` (the card code, never the install token) |
+| Send notification | `POST /api/notifications` `{patientIds:[], message}` → per patient `sent / failed / no_card / unconfigured` |
+| Program | `PUT /api/program` `{stampsPerVisit,rewardAt,rewardText,cooldownHours,completionRewardText}` (missing keys keep their saved value) |
+| Google class (once) | `POST /api/google/setup-class` |
 
 Requirements on the real side: Apple Developer account (Pass Type ID + certificate), Google Wallet
 issuer account + service account, public HTTPS domain. Keep notification text generic (it shows on the lock screen).

@@ -33,6 +33,8 @@ return [
         'rewardAt'       => 10,
         'rewardText'     => 'خصم على زيارتك القادمة',
         'cooldownHours'  => 12,
+        // one-time gift that staff grant when a patient finishes treatment (separate from stamps)
+        'completionRewardText' => 'جلسة تنظيف مجانية',
     ],
 
     'apple' => [

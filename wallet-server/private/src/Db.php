@@ -62,6 +62,9 @@ final class Db
                 redeemed INTEGER NOT NULL DEFAULT 0,
                 last_stamp_at $big NULL,
                 next_appt_at $big NULL,
+                completion_status VARCHAR(12) NOT NULL DEFAULT 'none',
+                treatment_done_at $big NULL,
+                completions_redeemed INTEGER NOT NULL DEFAULT 0,
                 message VARCHAR(300) NOT NULL DEFAULT '',
                 message_at $big NULL,
                 updated_at $big NOT NULL,
@@ -177,7 +180,7 @@ final class Db
     public function updatePatient(string $id, array $fields): void
     {
         $allowed = ['name', 'phone', 'phone_key', 'install_token', 'install_open', 'install_expires_at', 'install_hits', 'pass_status', 'platform',
-            'added_at', 'removed_at', 'visits', 'last_visit_at', 'last_notif_at', 'stamps', 'redeemed', 'last_stamp_at', 'next_appt_at', 'message', 'message_at', 'updated_at'];
+            'added_at', 'removed_at', 'visits', 'last_visit_at', 'last_notif_at', 'stamps', 'redeemed', 'last_stamp_at', 'next_appt_at', 'completion_status', 'treatment_done_at', 'completions_redeemed', 'message', 'message_at', 'updated_at'];
         $sets = []; $args = [];
         foreach ($fields as $k => $v) {
             if (!in_array($k, $allowed, true)) throw new InvalidArgumentException("bad field $k");

@@ -31,6 +31,9 @@ final class Google
             'id' => 'reward', 'header' => ((int)$p['stamps'] >= (int)$program['rewardAt']) ? 'المكافأة جاهزة' : 'المكافأة',
             'body' => (string)$program['rewardText'],
         ]];
+        if (($p['completion_status'] ?? 'none') === 'ready') {
+            $modules[] = ['id' => 'gift', 'header' => 'هدية خاصة جاهزة', 'body' => (string)($program['completionRewardText'] ?? '')];
+        }
         if (!empty($p['next_appt_at'])) {
             $d = new DateTime('@' . (int)floor($p['next_appt_at'] / 1000));
             $d->setTimezone(new DateTimeZone((string)Config::get('timezone', 'Africa/Cairo')));
