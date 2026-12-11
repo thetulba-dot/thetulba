@@ -20,6 +20,9 @@ final class Service
             'rewardText' => Util::cleanText((string)($d['rewardText'] ?? 'خصم على زيارتك القادمة'), 80) ?: 'خصم على زيارتك القادمة',
             'cooldownHours' => Util::clamp($d['cooldownHours'] ?? 12, 0, 168, 12),
             'completionRewardText' => Util::cleanText((string)($d['completionRewardText'] ?? 'جلسة تنظيف مجانية'), 80) ?: 'جلسة تنظيف مجانية',
+            // behaviour: days without a visit before a patient counts as overdue / lost
+            'overdueDays' => Util::clamp($d['overdueDays'] ?? 45, 7, 365, 45),
+            'lostDays' => Util::clamp($d['lostDays'] ?? 120, 14, 730, 120),
         ];
     }
     public function program(): array
@@ -29,14 +32,18 @@ final class Service
     }
     public function sanitizeProgram(array $in, ?array $base = null): array
     {
-        $d = $base ?? $this->defaultProgram();
-        return [
+        $d = array_merge($this->defaultProgram(), $base ?? []);
+        $out = [
             'stampsPerVisit' => Util::clamp($in['stampsPerVisit'] ?? $d['stampsPerVisit'], 1, 5, $d['stampsPerVisit']),
             'rewardAt' => Util::clamp($in['rewardAt'] ?? $d['rewardAt'], 2, 50, $d['rewardAt']),
             'rewardText' => Util::cleanText((string)($in['rewardText'] ?? ''), 80) ?: $d['rewardText'],
             'cooldownHours' => Util::clamp($in['cooldownHours'] ?? $d['cooldownHours'], 0, 168, $d['cooldownHours']),
             'completionRewardText' => Util::cleanText((string)($in['completionRewardText'] ?? ''), 80) ?: $d['completionRewardText'],
+            'overdueDays' => Util::clamp($in['overdueDays'] ?? $d['overdueDays'], 7, 365, $d['overdueDays']),
+            'lostDays' => Util::clamp($in['lostDays'] ?? $d['lostDays'], 14, 730, $d['lostDays']),
         ];
+        if ($out['lostDays'] <= $out['overdueDays']) $out['lostDays'] = min(730, $out['overdueDays'] * 2);
+        return $out;
     }
     public function saveProgram(array $in): array
     {
@@ -87,6 +94,7 @@ final class Service
             ],
             'patients' => array_map([$this, 'toApi'], $this->db->patients()),
             'events' => $events,
+            'behavior' => $this->behavior(),
         ];
     }
 
@@ -126,6 +134,16 @@ final class Service
     {
         $p = $this->db->patientBy('id', $id);
         if (!$p) return null;
+        if (($p['next_appt_at'] === null ? null : (int)$p['next_appt_at']) === $ts) return $p;   // unchanged: no new history row
+        $now = Util::now();
+        // an appointment changed or cleared before it happened is superseded (not a no-show)
+        $this->db->run('UPDATE appointments SET superseded = 1 WHERE patient_id = ? AND superseded = 0 AND at > ?', [$id, $now]);
+        if ($ts) {
+            $this->db->run('INSERT INTO appointments (id, patient_id, at, created_at) VALUES (?,?,?,?)', [Util::rand(9), $id, $ts, $now]);
+            $this->db->logEvent('appt_set', $p, $this->localDate($ts, 'Y-m-d H:i'));
+        } elseif ($p['next_appt_at'] !== null) {
+            $this->db->logEvent('appt_cleared', $p, '');
+        }
         $this->db->updatePatient($id, ['next_appt_at' => $ts ?: null]);
         $this->touch($id, true);
         return $this->db->patientBy('id', $id);
@@ -191,6 +209,93 @@ final class Service
         $this->db->logEvent('completion_cancelled', $p, '');
         $this->touch($id, true);
         return ['ok' => true, 'patient' => $this->db->patientBy('id', $id)];
+    }
+
+    /* ---------- behaviour (computed over the full tables, never a recent-events window) ---------- */
+    public function localDate(int $ms, string $fmt = 'Y-m-d'): string
+    {
+        $d = new DateTime('@' . (int)floor($ms / 1000));
+        $d->setTimezone(new DateTimeZone((string)Config::get('timezone', 'Africa/Cairo')));
+        return $d->format($fmt);
+    }
+
+    /**
+     * What the system can actually observe: link opened, card added/removed (or iPhone updates turned off),
+     * reception scans, appointments set, messages sent, an iPhone fetching the updated card.
+     * It can NOT observe a patient opening the card or reading a message.
+     */
+    public function behavior(?int $now = null): array
+    {
+        $now = $now ?? Util::now();
+        $day = 86400000; $pr = $this->program();
+        $today = $this->localDate($now);
+        $by = [];
+        foreach ($this->db->all("SELECT patient_id, type, ts FROM events WHERE patient_id <> '' AND type IN ('visit','notification','link_opened','pass_fetched','pass_removed') ORDER BY ts") as $e) {
+            $by[$e['patient_id']][$e['type']][] = (int)$e['ts'];
+        }
+        $appts = [];
+        foreach ($this->db->all('SELECT patient_id, at FROM appointments WHERE superseded = 0 ORDER BY at') as $a) $appts[$a['patient_id']][] = (int)$a['at'];
+
+        $funnel = ['registered' => 0, 'openedLink' => 0, 'addedCard' => 0, 'firstVisit' => 0, 'returned' => 0];
+        $segments = ['new' => 0, 'regular' => 0, 'overdue' => 0, 'lost' => 0, 'removed' => 0];
+        $notify = ['sent' => 0, 'matured' => 0, 'visitWithin7d' => 0, 'iosSent' => 0, 'iosFetched' => 0, 'removedWithin2d' => 0];
+        $ap = ['past' => 0, 'attended' => 0, 'noScan' => 0, 'upcoming' => 0];
+        $per = [];
+        foreach ($this->db->patients() as $p) {
+            $id = $p['id']; $ev = $by[$id] ?? [];
+            $visits = $ev['visit'] ?? []; $notifs = $ev['notification'] ?? [];
+            $visitDays = [];
+            foreach ($visits as $v) $visitDays[$this->localDate($v)] = true;
+            $opened = !empty($ev['link_opened']) || $p['added_at'] !== null;
+            $added = $p['added_at'] !== null || $p['pass_status'] !== 'none';
+            $nVisits = (int)$p['visits'];
+            $funnel['registered']++;
+            if ($opened) $funnel['openedLink']++;
+            if ($added) $funnel['addedCard']++;
+            if ($nVisits >= 1) $funnel['firstVisit']++;
+            if ($nVisits >= 2) $funnel['returned']++;
+
+            // appointments: attended = a scan on the same local day; otherwise "no check-in recorded"
+            $past = 0; $missed = 0; $upcoming = null; $lastPast = null;
+            foreach ($appts[$id] ?? [] as $at) {
+                $d = $this->localDate($at);
+                if ($d >= $today) { if ($at >= $now && $upcoming === null) $upcoming = $at; continue; }
+                $past++; $att = isset($visitDays[$d]);
+                if (!$att) $missed++;
+                $lastPast = ['at' => $at, 'attended' => $att];
+            }
+            $ap['past'] += $past; $ap['attended'] += $past - $missed; $ap['noScan'] += $missed; if ($upcoming !== null) $ap['upcoming']++;
+
+            // messages: correlation only (a visit within 7 days after), counted once 7 days have passed
+            $lastNotif = null;
+            foreach ($notifs as $n) {
+                $notify['sent']++;
+                $after = false; foreach ($visits as $v) if ($v > $n && $v <= $n + 7 * $day) { $after = true; break; }
+                if ($n + 7 * $day <= $now) { $notify['matured']++; if ($after) $notify['visitWithin7d']++; }
+                if ($p['platform'] === 'ios') {
+                    $notify['iosSent']++;
+                    foreach ($ev['pass_fetched'] ?? [] as $f) if ($f >= $n && $f <= $n + 2 * 3600000) { $notify['iosFetched']++; break; }
+                }
+                foreach ($ev['pass_removed'] ?? [] as $r) if ($r >= $n && $r <= $n + 2 * $day) { $notify['removedWithin2d']++; break; }
+                $lastNotif = ['at' => $n, 'visitAfter' => $after];
+            }
+
+            $last = $p['last_visit_at'] !== null ? (int)$p['last_visit_at'] : null;
+            $since = $last !== null ? (int)floor(($now - $last) / $day) : null;
+            if ($p['pass_status'] === 'removed') $seg = 'removed';
+            elseif ($nVisits === 0) $seg = 'new';
+            elseif ($since !== null && $since >= $pr['lostDays']) $seg = 'lost';
+            elseif (($lastPast && !$lastPast['attended'] && $upcoming === null) || ($since !== null && $since >= $pr['overdueDays'] && $upcoming === null)) $seg = 'overdue';
+            else $seg = 'regular';
+            $segments[$seg]++;
+            $per[$id] = [
+                'segment' => $seg, 'daysSinceVisit' => $since, 'linkOpened' => $opened,
+                'pastAppts' => $past, 'missedAppts' => $missed, 'lastApptMissed' => $lastPast ? !$lastPast['attended'] : false,
+                'upcomingAppt' => $upcoming, 'lastNotifAt' => $lastNotif['at'] ?? null, 'visitAfterLastNotif' => $lastNotif['visitAfter'] ?? null,
+            ];
+        }
+        return ['thresholds' => ['overdueDays' => $pr['overdueDays'], 'lostDays' => $pr['lostDays']],
+            'funnel' => $funnel, 'segments' => $segments, 'notify' => $notify, 'appointments' => $ap, 'patients' => $per];
     }
 
     /* ---------- keeping passes in sync ---------- */

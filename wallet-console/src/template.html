@@ -36,6 +36,19 @@ button{cursor:pointer}
 .results{margin:10px 0 0;padding:0;list-style:none;font-size:13px}
 .results li{padding:3px 0}
 .login{max-width:380px;margin:60px auto}
+.fun{display:grid;gap:8px;margin:0;padding:0;list-style:none}
+.fun li{display:grid;grid-template-columns:150px 1fr 70px;gap:10px;align-items:center;font-size:14px}
+.fun .bar{height:12px;background:var(--line);border-radius:6px;overflow:hidden}
+.fun .bar i{display:block;height:100%;background:var(--brand,#0f6b63)}
+.fun b{text-align:end;font-variant-numeric:tabular-nums}
+.segs{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px}
+.seg{text-align:start;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:#fff;cursor:pointer;font:inherit}
+.seg b{display:block;font-size:24px}
+.seg[aria-pressed=true]{outline:2px solid var(--brand,#0f6b63)}
+.bh{display:flex;flex-wrap:wrap;gap:8px}
+.bh span{font-size:13px;padding:4px 10px;border-radius:999px;background:var(--enamel,#f3f6f5);border:1px solid var(--line)}
+.caveat{font-size:13px;color:var(--ink-2);border-inline-start:3px solid var(--line);padding-inline-start:10px;margin:10px 0 0}
+@media (max-width:640px){.fun li{grid-template-columns:110px 1fr 56px}}
 
 /* header */
 .top{background:var(--enamel);border-bottom:1px solid var(--line)}
@@ -142,7 +155,7 @@ textarea{resize:vertical}
 .tag{font-size:12px;font-weight:700;padding:1px 8px;border-radius:6px;background:var(--signal-l);color:var(--signal-d);white-space:nowrap}
 
 /* behavior strip */
-.strip{display:grid;grid-template-columns:repeat(6,1fr);background:var(--enamel);border:1px solid var(--line);border-radius:var(--r);margin-bottom:16px}
+.strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));background:var(--enamel);border:1px solid var(--line);border-radius:var(--r);margin-bottom:16px}
 .strip>div{padding:14px 16px;border-inline-start:1px solid var(--line)}
 .strip>div:first-child{border-inline-start:0}
 .strip b{display:block;font-size:28px;line-height:1.1}
@@ -247,11 +260,11 @@ function normPhone(raw) {
 /* ================= storage ================= */
 const KEY = 'wallet-console.v1';
 let memoryOnly = false;
-const defaultProgram = () => ({ stampsPerVisit: 1, rewardAt: 10, rewardText: 'خصم على زيارتك القادمة', cooldownHours: 12, completionRewardText: 'جلسة تنظيف مجانية' });
+const defaultProgram = () => ({ stampsPerVisit: 1, rewardAt: 10, rewardText: 'خصم على زيارتك القادمة', cooldownHours: 12, completionRewardText: 'جلسة تنظيف مجانية', overdueDays: 45, lostDays: 120 });
 const defaults = () => ({ settings: { clinicName: 'العيادة', baseUrl: DEFAULT_URL, program: defaultProgram() }, patients: [], events: [] });
 const str = (v, n) => String(v == null ? '' : v).slice(0, n).trim();
 const num = v => (typeof v === 'number' && isFinite(v) ? v : 0);
-const EVT = ['patient_added', 'qr_saved', 'pass_added', 'pass_removed', 'visit', 'notification', 'reward_redeemed', 'treatment_completed', 'completion_redeemed', 'completion_cancelled'];
+const EVT = ['patient_added', 'qr_saved', 'pass_added', 'pass_removed', 'visit', 'notification', 'reward_redeemed', 'treatment_completed', 'completion_redeemed', 'completion_cancelled', 'link_opened', 'appt_set', 'appt_cleared'];
 const clampInt = (v, lo, hi, d) => { v = Math.floor(Number(v)); return isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d; };
 
 function sanitize(d) {
@@ -265,8 +278,11 @@ function sanitize(d) {
     rewardAt: clampInt(g.rewardAt, 2, 50, dp.rewardAt),
     rewardText: str(g.rewardText, 80) || dp.rewardText,
     cooldownHours: clampInt(g.cooldownHours, 0, 168, dp.cooldownHours),
-    completionRewardText: str(g.completionRewardText, 80) || dp.completionRewardText
+    completionRewardText: str(g.completionRewardText, 80) || dp.completionRewardText,
+    overdueDays: clampInt(g.overdueDays, 7, 365, dp.overdueDays),
+    lostDays: clampInt(g.lostDays, 14, 730, dp.lostDays)
   };
+  if (out.settings.program.lostDays <= out.settings.program.overdueDays) out.settings.program.lostDays = Math.min(730, out.settings.program.overdueDays * 2);
   out.patients = (Array.isArray(d.patients) ? d.patients : []).slice(0, 5000).map(p => ({
     id: str(p.id, 40) || uid(),
     name: str(p.name, 80),
@@ -285,7 +301,8 @@ function sanitize(d) {
     redeemed: Math.max(0, Math.floor(num(p.redeemed))),
     completion: ['none', 'ready', 'redeemed'].includes(p.completion) ? p.completion : 'none', treatmentDoneAt: num(p.treatmentDoneAt) || null, completionsRedeemed: Math.max(0, Math.floor(num(p.completionsRedeemed))),
     lastStampAt: num(p.lastStampAt) || null,
-    nextApptAt: num(p.nextApptAt) || null
+    nextApptAt: num(p.nextApptAt) || null,
+    appts: (Array.isArray(p.appts) ? p.appts : []).slice(-200).filter(a => a && num(a.at)).map(a => ({ at: num(a.at), superseded: !!a.superseded }))
   })).filter(p => p.name);
   const ids = new Set(out.patients.map(p => p.id));
   out.events = (Array.isArray(d.events) ? d.events : []).slice(-3000).map(e => ({
@@ -313,7 +330,7 @@ function save() {
 
 const SERVER = (typeof window.WALLET_API === 'string' && window.WALLET_API) ? window.WALLET_API : null;
 let db = SERVER ? defaults() : load();
-const state = { tab: 'patients', sel: null, q: '' };
+const state = { tab: 'patients', sel: null, q: '', seg: null };
 
 /* ================= server mode (only when the PHP server injects WALLET_API) ================= */
 let adminKey = '', lastSend = null;
@@ -336,7 +353,7 @@ function fromServer(sv) {
   const out = defaults();
   out.settings = {
     clinicName: str(s.clinicName, 60) || out.settings.clinicName, baseUrl: str(s.baseUrl, 200),
-    program: { stampsPerVisit: clampInt(g.stampsPerVisit, 1, 5, dp.stampsPerVisit), rewardAt: clampInt(g.rewardAt, 2, 50, dp.rewardAt), rewardText: str(g.rewardText, 80) || dp.rewardText, cooldownHours: clampInt(g.cooldownHours, 0, 168, dp.cooldownHours), completionRewardText: str(g.completionRewardText, 80) || dp.completionRewardText },
+    program: { stampsPerVisit: clampInt(g.stampsPerVisit, 1, 5, dp.stampsPerVisit), rewardAt: clampInt(g.rewardAt, 2, 50, dp.rewardAt), rewardText: str(g.rewardText, 80) || dp.rewardText, cooldownHours: clampInt(g.cooldownHours, 0, 168, dp.cooldownHours), completionRewardText: str(g.completionRewardText, 80) || dp.completionRewardText, overdueDays: clampInt(g.overdueDays, 7, 365, dp.overdueDays), lostDays: clampInt(g.lostDays, 14, 730, dp.lostDays) },
     platforms: s.platforms || {}, status: Array.isArray(s.status) ? s.status : []
   };
   out.patients = (sv.patients || []).map(p => ({
@@ -347,6 +364,7 @@ function fromServer(sv) {
     addedAt: num(p.addedAt) || null, removedAt: num(p.removedAt) || null, visits: num(p.visits), lastVisitAt: num(p.lastVisitAt) || null,
     lastNotifAt: num(p.lastNotifAt) || null, stamps: num(p.stamps), redeemed: num(p.redeemed), completion: ['none', 'ready', 'redeemed'].includes(p.completion) ? p.completion : 'none', treatmentDoneAt: num(p.treatmentDoneAt) || null, completionsRedeemed: Math.max(0, Math.floor(num(p.completionsRedeemed))), lastStampAt: num(p.lastStampAt) || null, nextApptAt: num(p.nextApptAt) || null
   }));
+  out.behavior = sv.behavior && typeof sv.behavior === 'object' ? sv.behavior : null;
   out.events = (sv.events || []).map(e => ({ id: str(e.id, 40), ts: num(e.ts), type: str(e.type, 40), patientId: str(e.patientId, 40), patientName: str(e.patientName, 80), text: str(e.text, 300), sim: false }));
   return out;
 }
@@ -389,9 +407,67 @@ function logEvent(type, p, text, sim) {
   db.events.push({ id: uid(), ts: Date.now(), type, patientId: p ? p.id : '', patientName: p ? p.name : '', text: text || '', sim: !!sim });
   if (db.events.length > 3000) db.events.splice(0, db.events.length - 3000);
 }
-const EVT_LABEL = { patient_added: 'إضافة مريض', qr_saved: 'تنزيل/طباعة QR', pass_added: 'أضاف الكارت', pass_removed: 'حذف الكارت', visit: 'زيارة', notification: 'إشعار', reward_redeemed: 'صرف مكافأة', notify_failed: 'فشل إرسال إشعار', install_reissued: 'رابط جديد للتنزيل', callback_unverified: 'استدعاء من Google غير موثّق', treatment_completed: 'إنهاء العلاج (هدية)', completion_redeemed: 'صرف هدية إنهاء العلاج', completion_cancelled: 'إلغاء هدية إنهاء العلاج' };
+const EVT_LABEL = { patient_added: 'إضافة مريض', qr_saved: 'تنزيل/طباعة QR', pass_added: 'أضاف الكارت', pass_removed: 'حذف الكارت أو قفل التحديثات', visit: 'زيارة', notification: 'إشعار', reward_redeemed: 'صرف مكافأة', notify_failed: 'فشل إرسال إشعار', install_reissued: 'رابط جديد للتنزيل', callback_unverified: 'استدعاء من Google غير موثّق', treatment_completed: 'إنهاء العلاج (هدية)', completion_redeemed: 'صرف هدية إنهاء العلاج', completion_cancelled: 'إلغاء هدية إنهاء العلاج', link_opened: 'فتح رابط التنزيل', pass_downloaded: 'نزّل الكارت', pass_fetched: 'الموبايل حدّث الكارت', appt_set: 'حجز/تغيير موعد', appt_cleared: 'إلغاء الموعد' };
 const prog = () => db.settings.program;
 const rewardReady = p => p.stamps >= prog().rewardAt;
+
+/* ================= behaviour =================
+   Observable only: link opened, card added/removed, reception scans, appointments, messages sent.
+   Nobody can see a patient opening the card or reading a message. */
+const SEG = {
+  new: ['لسه ما جاش', 'اتسجّل ومفيش ولا زيارة متسجّلة'],
+  regular: ['منتظم', 'بيزور في المعاد'],
+  overdue: ['متأخر', 'عدّى وقت من غير زيارة أو فاته موعد، ومفيش موعد جاي'],
+  lost: ['منقطع', 'بقاله فترة طويلة من غير زيارة'],
+  removed: ['حذف الكارت', 'حذف الكارت (على iPhone ممكن يكون قفل التحديثات بس)']
+};
+const ymd = ts => { const d = new Date(ts); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+function computeBehavior(now) {
+  now = now || Date.now();
+  const D = 864e5, pr = prog(), today = ymd(now), by = {};
+  db.events.forEach(e => { if (!e.patientId) return; const o = by[e.patientId] = by[e.patientId] || {}; (o[e.type] = o[e.type] || []).push(e.ts); });
+  Object.values(by).forEach(o => Object.values(o).forEach(a => a.sort((x, y) => x - y)));
+  const funnel = { registered: 0, openedLink: 0, addedCard: 0, firstVisit: 0, returned: 0 };
+  const segments = { new: 0, regular: 0, overdue: 0, lost: 0, removed: 0 };
+  const notify = { sent: 0, matured: 0, visitWithin7d: 0, iosSent: 0, iosFetched: 0, removedWithin2d: 0 };
+  const ap = { past: 0, attended: 0, noScan: 0, upcoming: 0 }, per = {};
+  db.patients.forEach(p => {
+    const ev = by[p.id] || {}, visits = ev.visit || [], notifs = ev.notification || [];
+    const vdays = new Set(visits.map(ymd));
+    const opened = !!(ev.link_opened || []).length || !!p.addedAt;
+    funnel.registered++; if (opened) funnel.openedLink++; if (p.addedAt || p.pass !== 'none') funnel.addedCard++;
+    if (p.visits >= 1) funnel.firstVisit++; if (p.visits >= 2) funnel.returned++;
+    let past = 0, missed = 0, upcoming = null, lastPast = null;
+    (p.appts || []).filter(a => !a.superseded).map(a => a.at).sort((x, y) => x - y).forEach(at => {
+      const d = ymd(at);
+      if (d >= today) { if (at >= now && upcoming === null) upcoming = at; return; }
+      past++; const att = vdays.has(d); if (!att) missed++; lastPast = { at, attended: att };
+    });
+    ap.past += past; ap.attended += past - missed; ap.noScan += missed; if (upcoming !== null) ap.upcoming++;
+    let lastNotif = null;
+    notifs.forEach(n => {
+      notify.sent++;
+      const after = visits.some(v => v > n && v <= n + 7 * D);
+      if (n + 7 * D <= now) { notify.matured++; if (after) notify.visitWithin7d++; }
+      if (p.platform === 'ios') { notify.iosSent++; if ((ev.pass_fetched || []).some(f => f >= n && f <= n + 2 * 3600000)) notify.iosFetched++; }
+      if ((ev.pass_removed || []).some(r => r >= n && r <= n + 2 * D)) notify.removedWithin2d++;
+      lastNotif = { at: n, visitAfter: after };
+    });
+    const since = p.lastVisitAt ? Math.floor((now - p.lastVisitAt) / D) : null;
+    let seg;
+    if (p.pass === 'removed') seg = 'removed';
+    else if (p.visits === 0) seg = 'new';
+    else if (since !== null && since >= pr.lostDays) seg = 'lost';
+    else if (((lastPast && !lastPast.attended) || (since !== null && since >= pr.overdueDays)) && upcoming === null) seg = 'overdue';
+    else seg = 'regular';
+    segments[seg]++;
+    per[p.id] = { segment: seg, daysSinceVisit: since, linkOpened: opened, pastAppts: past, missedAppts: missed, lastApptMissed: lastPast ? !lastPast.attended : false,
+      upcomingAppt: upcoming, lastNotifAt: lastNotif ? lastNotif.at : null, visitAfterLastNotif: lastNotif ? lastNotif.visitAfter : null };
+  });
+  return { thresholds: { overdueDays: pr.overdueDays, lostDays: pr.lostDays }, funnel, segments, notify, appointments: ap, patients: per };
+}
+const behavior = () => (SERVER ? db.behavior : null) || computeBehavior();
+const bhOf = p => (behavior().patients || {})[p.id] || null;
 
 function statusChip(p) {
   if (p.pass === 'active') return `<span class="chip on">${p.platform === 'android' ? 'Android' : 'iPhone'}</span>`;
@@ -560,7 +636,7 @@ function viewPatients() {
       await act(pull); form.reset(); state.sel = r.patient.id; state.q = ''; $('#q').value = '';
       renderList(); renderDetail(); $('.patients').dataset.mode = 'detail'; toast('اتضاف المريض. الـ QR جاهز.'); return;
     }
-    const p = { id: uid(), name, phone, token: newToken(), cardCode: newToken(), createdAt: Date.now(), pass: 'none', platform: null, addedAt: null, removedAt: null, visits: 0, lastVisitAt: null, lastNotifAt: null, stamps: 0, redeemed: 0, completion: 'none', treatmentDoneAt: null, completionsRedeemed: 0, lastStampAt: null, nextApptAt: null };
+    const p = { id: uid(), name, phone, token: newToken(), cardCode: newToken(), createdAt: Date.now(), pass: 'none', platform: null, addedAt: null, removedAt: null, visits: 0, lastVisitAt: null, lastNotifAt: null, stamps: 0, redeemed: 0, completion: 'none', treatmentDoneAt: null, completionsRedeemed: 0, lastStampAt: null, nextApptAt: null, appts: [] };
     db.patients.unshift(p); logEvent('patient_added', p, '', false); save();
     form.reset(); state.sel = p.id; state.q = ''; $('#q').value = '';
     renderList(); renderDetail(); $('.patients').dataset.mode = 'detail';
@@ -608,6 +684,7 @@ function renderDetail() {
           <p class="muted small" dir="ltr" style="text-align:start">${esc(p.phone)}</p></div>
         <div class="row">${statusChip(p)} <button class="btn sm danger" data-act="del">حذف المريض</button></div>
       </div>
+      ${bhSummary(p)}
     </div>
     <div class="two">
       <div class="panel qr-box">
@@ -664,6 +741,7 @@ function renderDetail() {
       <h3><span class="tag">محاكاة</span> جرّب سلوك المريض</h3>
       <p class="small muted">الأزرار دي بتحاكي اللي هيحصل بعد الربط الحقيقي (مثلًا إضافة المريض للكارت). مفيش جهاز حقيقي بيتأثر.</p>
       <div class="row">
+        <button class="btn sm" data-act="sim-open">فتح رابط الكارت</button>
         <button class="btn sm" data-act="sim-ios">أضاف الكارت (iPhone)</button>
         <button class="btn sm" data-act="sim-android">أضاف الكارت (Android)</button>
         <button class="btn sm" data-act="sim-remove" ${p.pass !== 'active' ? 'disabled' : ''}>حذف الكارت</button>
@@ -685,8 +763,25 @@ function renderDetail() {
       if (await act(() => api('PATCH', '/patients/' + encodeURIComponent(q.id), { nextApptAt: ts }))) { await act(pull); toast('اتحفظ الموعد.'); }
       renderDetail(); return;
     }
-    q.nextApptAt = e.target.value ? new Date(e.target.value).getTime() : null; save(); renderDetail();
+    const ts = e.target.value ? new Date(e.target.value).getTime() : null, now = Date.now();
+    if (ts === q.nextApptAt) return; // unchanged
+    q.appts = (q.appts || []).map(a => (!a.superseded && a.at > now ? { at: a.at, superseded: true } : a));
+    if (ts) { q.appts.push({ at: ts, superseded: false }); logEvent('appt_set', q, fmtDate(ts), false); }
+    else if (q.nextApptAt) logEvent('appt_cleared', q, '', false);
+    q.nextApptAt = ts; save(); renderDetail();
   });
+}
+function bhSummary(p) {
+  const b = bhOf(p); if (!b) return '';
+  const parts = [
+    '<span><b>' + esc(SEG[b.segment][0]) + '</b></span>',
+    '<span>' + (b.daysSinceVisit === null ? 'ما جاش لسه' : 'آخر زيارة من ' + b.daysSinceVisit + ' يوم') + ' — ' + p.visits + ' زيارة</span>',
+    '<span>فتح رابط الكارت: ' + (b.linkOpened ? 'آه' : 'لأ') + '</span>'
+  ];
+  if (b.pastAppts) parts.push('<span>مواعيد فاتت: ' + b.pastAppts + '، منها ' + b.missedAppts + ' من غير حضور متسجّل</span>');
+  if (b.upcomingAppt) parts.push('<span>عنده موعد جاي</span>');
+  if (b.lastNotifAt) parts.push('<span>آخر رسالة ' + esc(fmtDate(b.lastNotifAt)) + ': ' + (Date.now() - b.lastNotifAt < 7 * 864e5 && !b.visitAfterLastNotif ? 'لسه بدري نحكم' : b.visitAfterLastNotif ? 'جه بعدها خلال 7 أيام' : 'ما جاش خلال 7 أيام') + '</span>');
+  return '<div class="bh" style="margin-top:10px" aria-label="سلوك المريض">' + parts.join('') + '</div>';
 }
 function toLocalInput(ts) { const d = new Date(ts - new Date(ts).getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); }
 function stampDots(p) {
@@ -697,7 +792,7 @@ function stampDots(p) {
 }
 function eventRow(e) {
   const detail = e.type === 'notification' ? '«' + e.text + '»' : e.text;
-  return `<li><time>${esc(fmtDate(e.ts))}</time><span><b>${esc(EVT_LABEL[e.type])}</b> ${esc(detail)}</span>${e.sim ? '<span class="tag">تجريبي</span>' : ''}</li>`;
+  return `<li><time>${esc(fmtDate(e.ts))}</time><span><b>${esc(EVT_LABEL[e.type] || e.type)}</b> ${esc(detail)}</span>${e.sim ? '<span class="tag">تجريبي</span>' : ''}</li>`;
 }
 // A visit always counts; a stamp is earned only once per cooldown window (stops double-scans).
 function registerVisit(p, sim) {
@@ -749,6 +844,7 @@ view.addEventListener('click', async e => {
   else if (act === 'sim-remove') {
     p.pass = 'removed'; p.removedAt = Date.now(); logEvent('pass_removed', p, '', true); save(); renderList(); renderDetail();
   }
+  else if (act === 'sim-open') { logEvent('link_opened', p, '', true); save(); renderDetail(); }
   else if (act === 'sim-visit') { registerVisit(p, true); renderList(); renderDetail(); }
   else if (act === 'gift-grant' || act === 'gift-redeem' || act === 'gift-cancel') {
     const Q = { 'gift-grant': ['سجّل إن ' + p.name + ' خلّص العلاج؟ هتظهر له هدية على الكارت.', '/complete', 'اتسجّلت الهدية. الكارت هيتحدّث (من غير إشعار على شاشة القفل).'],
@@ -811,11 +907,69 @@ function viewActivity() {
       <div><b>${notifs}</b><span>${SERVER ? 'إشعار اتبعت' : 'إشعار (تجريبي)'}</span></div>
     </div>
     ${cmp}
+    ${behaviorPanels()}
     <div class="panel">
       <h3>آخر ${evs.length} حدث</h3>
-      ${evs.length ? '<ul class="tl">' + evs.map(e => `<li><time>${esc(fmtDate(e.ts))}</time><span><b>${esc(EVT_LABEL[e.type])}</b> ${esc(e.patientName)} ${e.type === 'notification' ? esc('«' + e.text + '»') : esc(e.text)}</span>${e.sim ? '<span class="tag">تجريبي</span>' : ''}</li>`).join('') + '</ul>' : '<p class="muted">' + (SERVER ? 'لسه مفيش أحداث.' : 'لسه مفيش أحداث. أضف مريض وجرّب أزرار المحاكاة.') + '</p>'}
+      ${evs.length ? '<ul class="tl">' + evs.map(e => `<li><time>${esc(fmtDate(e.ts))}</time><span><b>${esc(EVT_LABEL[e.type] || e.type)}</b> ${esc(e.patientName)} ${e.type === 'notification' ? esc('«' + e.text + '»') : esc(e.text)}</span>${e.sim ? '<span class="tag">تجريبي</span>' : ''}</li>`).join('') + '</ul>' : '<p class="muted">' + (SERVER ? 'لسه مفيش أحداث.' : 'لسه مفيش أحداث. أضف مريض وجرّب أزرار المحاكاة.') + '</p>'}
+    </div>`;
+  renderSegPanel();
+}
+
+function behaviorPanels() {
+  const B = behavior(), F = B.funnel, base = F.registered || 1, N = B.notify, A = B.appointments;
+  const row = (label, n) => `<li><span>${label}</span><span class="bar"><i style="width:${Math.round(n / base * 100)}%"></i></span><b>${n}</b></li>`;
+  const pctOf = (a, b) => (b >= 10 ? ' (' + Math.round(a / b * 100) + '%)' : '');
+  const segBtns = Object.keys(SEG).map(k => `<button class="seg" data-seg="${k}" aria-pressed="${state.seg === k}" title="${esc(SEG[k][1])}"><b>${B.segments[k]}</b>${esc(SEG[k][0])}</button>`).join('');
+  return `
+    <div class="two">
+      <div class="panel">
+        <h3>رحلة المريض</h3>
+        <ul class="fun">
+          ${row('اتسجّل', F.registered)}${row('فتح رابط الكارت', F.openedLink)}${row('أضاف الكارت', F.addedCard)}${row('أول زيارة متسجّلة', F.firstVisit)}${row('رجع تاني', F.returned)}
+        </ul>
+        <p class="caveat">كل رقم من دول محسوب لوحده. الزيارة بتتحسب لما الاستقبال يمسح كارت المريض.</p>
+      </div>
+      <div class="panel">
+        <h3>مجموعات المرضى</h3>
+        <div class="segs">${segBtns}</div>
+        <p class="caveat">متأخر: ${B.thresholds.overdueDays} يوم من غير زيارة أو فاته موعد، ومفيش موعد جاي. منقطع: ${B.thresholds.lostDays} يوم. الأرقام دي بتتغيّر من الإعدادات.</p>
+      </div>
+    </div>
+    <div class="panel" id="segPanel"${state.seg ? '' : ' hidden'}></div>
+    <div class="two">
+      <div class="panel">
+        <h3>المواعيد</h3>
+        <p>${A.past} موعد فات: ${A.attended} اتسجّل فيه حضور، و${A.noScan} من غير حضور متسجّل. ${A.upcoming} مريض عنده موعد جاي.</p>
+        <p class="caveat">"من غير حضور متسجّل" ممكن يكون المريض جه والاستقبال ما مسحش الكارت. الموعد اللي اتغيّر قبل معاده مش بيتحسب.</p>
+      </div>
+      <div class="panel">
+        <h3>الرسايل</h3>
+        <p>${N.sent} رسالة اتبعتت. من ${N.matured} عدّى عليها 7 أيام، ${N.visitWithin7d} جه بعدها زيارة خلال 7 أيام${pctOf(N.visitWithin7d, N.matured)}.</p>
+        ${N.iosSent ? `<p>iPhone: الموبايل نزّل التحديث بعد ${N.iosFetched} من ${N.iosSent} رسالة.</p>` : ''}
+        <p>حذف الكارت خلال يومين من رسالة: ${N.removedWithin2d}.</p>
+        <p class="caveat">ده ارتباط مش سبب: الزيارة ممكن كانت هتحصل من غير الرسالة. ومفيش أي طريقة نعرف بيها إن المريض فتح الكارت أو قرأ الرسالة.</p>
+      </div>
     </div>`;
 }
+function renderSegPanel() {
+  const host = $('#segPanel'); if (!host) return;
+  if (!state.seg) { host.hidden = true; return; }
+  host.hidden = false;
+  const B = behavior(), list = db.patients.filter(p => (B.patients[p.id] || {}).segment === state.seg);
+  const withCard = () => list.filter(p => p.pass === 'active');
+  host.innerHTML = `<h3>${esc(SEG[state.seg][0])} — ${list.length} مريض</h3>
+    <p class="small muted">${esc(SEG[state.seg][1])}</p>
+    ${list.length ? '<ul class="plist">' + list.slice(0, 200).map(p => { const b = B.patients[p.id];
+      return `<li><button class="pitem" data-open="${esc(p.id)}"><span><b>${esc(p.name)}</b><small>${b.daysSinceVisit === null ? 'ما جاش لسه' : 'آخر زيارة من ' + b.daysSinceVisit + ' يوم'}${b.lastApptMissed ? ' — آخر موعد من غير حضور متسجّل' : ''}</small></span>${statusChip(p)}</button></li>`; }).join('') + '</ul>' : '<p class="muted">مفيش مرضى في المجموعة دي.</p>'}
+    ${list.length ? `<h3 style="margin-top:14px">رسالة للمجموعة دي</h3><p class="small muted">بتوصل بس للي عليهم كارت: ${withCard().length} من ${list.length}.</p><div id="segComposer"></div>` : ''}`;
+  if (list.length) mountComposer($('#segComposer'), withCard, { after: () => viewActivity() });
+}
+view.addEventListener('click', e => {
+  const s = e.target.closest('[data-seg]');
+  if (s) { state.seg = state.seg === s.dataset.seg ? null : s.dataset.seg; $$('.seg').forEach(b => b.setAttribute('aria-pressed', b.dataset.seg === state.seg)); renderSegPanel(); return; }
+  const o = e.target.closest('[data-open]');
+  if (o) { state.sel = o.dataset.open; go('patients'); $('.patients').dataset.mode = 'detail'; }
+});
 
 /* ---- settings ---- */
 function viewSettings() {
@@ -841,6 +995,10 @@ function viewSettings() {
       <label class="field"><span>نص المكافأة</span><input type="text" id="p-text" maxlength="80" value="${esc(prog().rewardText)}"></label>
       <label class="field"><span>هدية إنهاء العلاج (مرة واحدة، منفصلة عن الأختام)</span><input type="text" id="p-gift" maxlength="80" value="${esc(prog().completionRewardText)}"></label>
       <p class="small muted">بتظهر على الكارت باسم "هدية خاصة". ماتكتبش فيها اسم علاج.</p>
+      <div class="row">
+        <label class="field" style="flex:1;min-width:140px"><span>متأخر بعد كام يوم من غير زيارة</span><input type="number" id="p-over" min="7" max="365" value="${prog().overdueDays}"></label>
+        <label class="field" style="flex:1;min-width:140px"><span>منقطع بعد كام يوم</span><input type="number" id="p-lost" min="14" max="730" value="${prog().lostDays}"></label>
+      </div>
       <button class="btn primary" id="p-save">حفظ البرنامج</button>
     </div>
     <div class="panel">
@@ -870,6 +1028,9 @@ function viewSettings() {
     pr.cooldownHours = clampInt($('#p-cool').value, 0, 168, dp.cooldownHours);
     pr.rewardText = str($('#p-text').value, 80) || dp.rewardText;
     pr.completionRewardText = str($('#p-gift').value, 80) || dp.completionRewardText;
+    pr.overdueDays = clampInt($('#p-over').value, 7, 365, dp.overdueDays);
+    pr.lostDays = clampInt($('#p-lost').value, 14, 730, dp.lostDays);
+    if (pr.lostDays <= pr.overdueDays) pr.lostDays = Math.min(730, pr.overdueDays * 2);
     save(); viewSettings(); toast('اتحفظ برنامج الولاء.');
   });
   $('#exp').addEventListener('click', () => download('wallet-console-backup.json', new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' })));
@@ -919,6 +1080,10 @@ function viewSettingsServer() {
       <label class="field"><span>نص المكافأة</span><input type="text" id="p-text" maxlength="80" value="${esc(prog().rewardText)}"></label>
       <label class="field"><span>هدية إنهاء العلاج (مرة واحدة، منفصلة عن الأختام)</span><input type="text" id="p-gift" maxlength="80" value="${esc(prog().completionRewardText)}"></label>
       <p class="small muted">بتظهر على الكارت باسم "هدية خاصة". ماتكتبش فيها اسم علاج.</p>
+      <div class="row">
+        <label class="field" style="flex:1;min-width:140px"><span>متأخر بعد كام يوم من غير زيارة</span><input type="number" id="p-over" min="7" max="365" value="${prog().overdueDays}"></label>
+        <label class="field" style="flex:1;min-width:140px"><span>منقطع بعد كام يوم</span><input type="number" id="p-lost" min="14" max="730" value="${prog().lostDays}"></label>
+      </div>
       <button class="btn primary" id="p-save">حفظ البرنامج</button>
     </div>
     <div class="panel">
@@ -927,7 +1092,7 @@ function viewSettingsServer() {
     </div>
   </div>`;
   $('#p-save').addEventListener('click', async () => {
-    const body = { stampsPerVisit: $('#p-per').value, rewardAt: $('#p-at').value, cooldownHours: $('#p-cool').value, rewardText: $('#p-text').value, completionRewardText: $('#p-gift').value };
+    const body = { stampsPerVisit: $('#p-per').value, rewardAt: $('#p-at').value, cooldownHours: $('#p-cool').value, rewardText: $('#p-text').value, completionRewardText: $('#p-gift').value, overdueDays: $('#p-over').value, lostDays: $('#p-lost').value };
     if (await act(() => api('PUT', '/program', body))) { await act(pull); viewSettings(); toast('اتحفظ برنامج الولاء.'); }
   });
   const g = $('#g-class');

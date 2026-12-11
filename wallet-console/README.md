@@ -22,7 +22,7 @@ the admin key (`X-Admin-Key`, kept in sessionStorage) and uses the API below ins
 
 | Purpose | Request |
 |---|---|
-| Everything for the page | `GET /api/state` → `{settings:{clinicName,baseUrl,program,platforms,status}, patients:[...], events:[...]}` |
+| Everything for the page | `GET /api/state` → `{settings:{clinicName,baseUrl,program,platforms,status}, patients:[...], events:[...], behavior:{thresholds,funnel,segments,notify,appointments,patients:{id:{segment,daysSinceVisit,linkOpened,...}}}}` (behaviour is computed over the full tables) |
 | Create patient | `POST /api/patients` `{name,phone}` → `{patient:{id,name,phone,cardCode,installUrl,pass,platform,visits,stamps,redeemed,completion,treatmentDoneAt,completionsRedeemed,nextApptAt,...}}` |
 | Delete / set appointment | `DELETE /api/patients/:id`, `PATCH /api/patients/:id` `{nextApptAt}` |
 | New install link | `POST /api/patients/:id/reissue` |
@@ -30,7 +30,7 @@ the admin key (`X-Admin-Key`, kept in sessionStorage) and uses the API below ins
 | Treatment-completion gift | `POST /api/patients/:id/complete`, `.../complete/redeem`, `.../complete/cancel` (400 on a wrong state) |
 | Check-in scan | `POST /api/checkin` `{code}` (the card code, never the install token) |
 | Send notification | `POST /api/notifications` `{patientIds:[], message}` → per patient `sent / failed / no_card / unconfigured` |
-| Program | `PUT /api/program` `{stampsPerVisit,rewardAt,rewardText,cooldownHours,completionRewardText}` (missing keys keep their saved value) |
+| Program | `PUT /api/program` `{stampsPerVisit,rewardAt,rewardText,cooldownHours,completionRewardText,overdueDays,lostDays}` (missing keys keep their saved value) |
 | Google class (once) | `POST /api/google/setup-class` |
 
 Requirements on the real side: Apple Developer account (Pass Type ID + certificate), Google Wallet

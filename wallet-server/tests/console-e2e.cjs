@@ -144,6 +144,18 @@ const ok = (n, c, extra) => { c ? pass++ : fail++; console.log((c ? '  ok   ' : 
   ok('activity shows server events, no demo tag', (await page.locator('.tl li').count()) > 3 && (await page.locator('.tl .tag').count()) === 0);
   ok('failed notification logged', /فشل إرسال إشعار/.test(await page.textContent('.tl')));
 
+  // behaviour view (server-computed)
+  await page.click('[data-tab=activity]'); await page.waitForSelector('.fun');
+  ok('funnel shown', /اتسجّل/.test(await page.textContent('.fun')));
+  const segTotal = await page.$$eval('.seg b', bs => bs.reduce((a, b) => a + Number(b.textContent), 0));
+  ok('every patient in exactly one segment', segTotal === 1, String(segTotal));
+  const segWith = await page.$$eval('.seg', bs => (bs.find(b => b.querySelector('b').textContent.trim() === '1') || {}).dataset.seg);
+  await page.click(`[data-seg=${segWith}]`);
+  ok('segment list shows the patient', /سارة/.test(await page.textContent('#segPanel')));
+  ok('honest caveat on messages', /مفيش أي طريقة نعرف بيها/.test(await page.textContent('body')));
+  await page.click('[data-open]'); await page.waitForSelector('.bh');
+  ok('patient detail shows behaviour summary', /زيارة/.test(await page.textContent('.bh')));
+
   // logout
   await page.click('[data-tab=settings]'); await page.click('#logout');
   ok('logout returns to login', await page.locator('.login').count() === 1);

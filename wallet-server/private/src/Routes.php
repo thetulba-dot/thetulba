@@ -91,6 +91,11 @@ final class Routes
             }
             self::$db->updatePatient($p['id'], ['install_hits' => (int)$p['install_hits'] + 1]);
         }
+        if ($action === '/apple.pkpass' || $action === '/google') {
+            self::$db->logEventOnce('pass_downloaded', $p, $action === '/google' ? 'Android' : 'iPhone', 600000);
+        } else {
+            self::$db->logEventOnce('link_opened', $p, '', 6 * 3600000);
+        }
         if ($action === '/apple.pkpass') {
             if (!$apple) { self::html('<h1>غير متاح حاليًا</h1><p>إضافة الكارت لـ Apple Wallet غير مفعّلة.</p>', 503); return; }
             try { $bytes = Apple::buildPkpass($p, $svc->program()); }
@@ -120,6 +125,7 @@ final class Routes
         if ($isAndroid) $btns = array_reverse($btns, true);
         $clinic = htmlspecialchars((string)Config::get('clinic_name', 'العيادة'), ENT_QUOTES, 'UTF-8');
         $body = '<h1>' . $clinic . '</h1><p>أضف كارت العيادة لمحفظة موبايلك. هتوصلك المواعيد والمكافآت من غير ما تنزّل أي تطبيق.</p>'
+            . '<p style="font-size:14px">العيادة بتسجّل إضافة الكارت وزياراتك لما الاستقبال يمسحه، عشان تتابع مواعيدك ومكافآتك.</p>'
             . ($btns ? implode('', $btns) : '<p>الخدمة غير مفعّلة حاليًا. كلّم العيادة.</p>');
         self::html($body);
     }
@@ -174,6 +180,7 @@ final class Routes
             try { $bytes = Apple::buildPkpass($p, self::$svc->program()); }
             catch (Throwable $e) { self::logError($e); self::empty(500); return; }
             header('Content-Type: application/vnd.apple.pkpass');
+            $db->logEventOnce('pass_fetched', $p, '', 600000);   // the iPhone pulled the updated card
             header('Last-Modified: ' . gmdate('D, d M Y H:i:s', $mod) . ' GMT');
             header('Content-Length: ' . strlen($bytes));
             echo $bytes;

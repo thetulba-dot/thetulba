@@ -86,6 +86,13 @@ final class Db
                 patient_name VARCHAR(120) NOT NULL DEFAULT '',
                 text VARCHAR(400) NOT NULL DEFAULT ''
             )",
+            "CREATE TABLE IF NOT EXISTS appointments (
+                id VARCHAR(40) NOT NULL PRIMARY KEY,
+                patient_id VARCHAR(40) NOT NULL,
+                at $big NOT NULL,
+                created_at $big NOT NULL,
+                superseded INTEGER NOT NULL DEFAULT 0
+            )",
             "CREATE TABLE IF NOT EXISTS settings (k VARCHAR(64) NOT NULL PRIMARY KEY, v TEXT NOT NULL)",
             "CREATE TABLE IF NOT EXISTS throttle (k VARCHAR(120) NOT NULL PRIMARY KEY, n INTEGER NOT NULL, reset_at $big NOT NULL)",
             "CREATE TABLE IF NOT EXISTS callbacks_seen (nonce VARCHAR(128) NOT NULL PRIMARY KEY, ts $big NOT NULL)",
@@ -197,6 +204,13 @@ final class Db
         $this->run('DELETE FROM apple_registrations WHERE serial = ?', [$p['serial']]);
         $this->run('DELETE FROM patients WHERE id = ?', [$id]);
         $this->run('DELETE FROM events WHERE patient_id = ?', [$id]);
+        $this->run('DELETE FROM appointments WHERE patient_id = ?', [$id]);
+    }
+    /** Log once per window (e.g. a patient re-opening the same link several times). */
+    public function logEventOnce(string $type, array $patient, string $text, int $windowMs): void
+    {
+        $seen = $this->one('SELECT id FROM events WHERE patient_id = ? AND type = ? AND ts > ? LIMIT 1', [$patient['id'], $type, Util::now() - $windowMs]);
+        if (!$seen) $this->logEvent($type, $patient, $text);
     }
 
     /* ---------- Apple registrations ---------- */

@@ -272,6 +272,70 @@ for ($i = 0; $i < 5; $i++) $db->throttleHit('t|1', 5, 60);
 ok($db->throttleBlocked('t|1', 5) && !$db->throttleHit('t|1', 5, 60), 'blocked after 5 failures');
 $db->throttleReset('t|1'); ok(!$db->throttleBlocked('t|1', 5), 'reset clears it');
 
+/* ---------- behaviour ---------- */
+section('Behaviour (fresh database)');
+$bc = $cfg; $bc['db']['path'] = 'storage/b.sqlite';
+Config::set($bc, "$sb/private", "$root/public");
+$bdb = Db::connect(); $b = new Service($bdb);
+Outbound::$handler = function ($req) { return ['status' => 200, 'body' => '{}', 'error' => null]; };
+$D = 86400000; $NOW = Util::now();
+$ev = function (array $p, string $type, int $ts) use ($bdb) { $bdb->run('INSERT INTO events (id, ts, type, patient_id, patient_name, text) VALUES (?,?,?,?,?,?)', [Util::rand(9), $ts, $type, $p['id'], $p['name'], '']); };
+$visit = function (array $p, int $ts) use ($bdb, $ev) {
+    $ev($p, 'visit', $ts);
+    $q = $bdb->patientBy('id', $p['id']);
+    $bdb->updatePatient($p['id'], ['visits' => (int)$q['visits'] + 1, 'last_visit_at' => max((int)$q['last_visit_at'], $ts)]);
+};
+$mk = function (string $n, string $ph) use ($b) { return $b->createPatient($n, $ph)['patient']; };
+$pNew = $mk('جديد', '01010000001');
+$pReg = $mk('منتظم', '01010000002');  $visit($pReg, $NOW - 3 * $D); $visit($pReg, $NOW - 40 * $D);
+$pOver = $mk('متأخر', '01010000003'); $visit($pOver, $NOW - 50 * $D);
+$pEdge = $mk('حد', '01010000004');    $visit($pEdge, $NOW - 45 * $D + 60000);      // 44.99 days: not yet overdue
+$pLost = $mk('منقطع', '01010000005'); $visit($pLost, $NOW - 130 * $D);
+$pRem = $mk('حذف', '01010000006');    $visit($pRem, $NOW - 5 * $D); $bdb->updatePatient($pRem['id'], ['pass_status' => 'removed', 'added_at' => $NOW - 9 * $D, 'removed_at' => $NOW - $D]);
+// appointments: one missed (no scan that day), one attended (scan same day)
+$pMiss = $mk('فاته', '01010000007'); $visit($pMiss, $NOW - 20 * $D);
+$bdb->run('INSERT INTO appointments (id, patient_id, at, created_at) VALUES (?,?,?,?)', ['a1', $pMiss['id'], $NOW - 10 * $D, $NOW - 30 * $D]);
+$bdb->run('INSERT INTO appointments (id, patient_id, at, created_at) VALUES (?,?,?,?)', ['a2', $pReg['id'], $NOW - 3 * $D + 3600000, $NOW - 30 * $D]);
+// > 300 events: aggregates must not depend on a recent-events window
+for ($i = 0; $i < 350; $i++) $ev($pNew, 'notification', $NOW - 200 * $D + $i * 1000);
+$ev($pLost, 'link_opened', $NOW - 140 * $D);
+
+$B = $b->behavior($NOW);
+$seg = function ($p) use (&$B) { return $B['patients'][$p['id']]['segment']; };
+ok($seg($pNew) === 'new' && $seg($pReg) === 'regular' && $seg($pOver) === 'overdue' && $seg($pLost) === 'lost' && $seg($pRem) === 'removed', 'segments: new / regular / overdue / lost / removed');
+ok($seg($pEdge) === 'regular', 'segment boundary: just under overdueDays stays regular');
+ok($seg($pMiss) === 'overdue' && $B['patients'][$pMiss['id']]['lastApptMissed'] === true, 'missed appointment (no scan that day) => overdue');
+ok($B['patients'][$pReg['id']]['missedAppts'] === 0 && $B['patients'][$pReg['id']]['pastAppts'] === 1, 'scan on the appointment day => attended');
+ok($B['appointments']['past'] === 2 && $B['appointments']['noScan'] === 1, 'appointment totals');
+ok($B['notify']['sent'] === 350 && $B['notify']['matured'] === 350 && $B['notify']['visitWithin7d'] === 0, 'notification stats use all events (>300)');
+ok($B['funnel']['registered'] === 7 && $B['funnel']['firstVisit'] === 6 && $B['funnel']['returned'] === 1, 'funnel counts');
+ok($B['funnel']['openedLink'] === 2 && $B['patients'][$pLost['id']]['linkOpened'] === true, 'link opened (event or card added)');
+// notification followed by a visit within 7 days
+$ev($pOver, 'notification', $NOW - 20 * $D); $visit($pOver, $NOW - 16 * $D);
+$B = $b->behavior($NOW);
+ok($B['notify']['visitWithin7d'] === 1 && $B['patients'][$pOver['id']]['visitAfterLastNotif'] === true, 'visit within 7 days after a message is counted');
+ok($seg($pOver) === 'regular', 'a new visit moves the patient back to regular');
+// a message sent yesterday is not judged yet
+$ev($pEdge, 'notification', $NOW - $D);
+ok($b->behavior($NOW)['notify']['matured'] === 351, 'messages younger than 7 days are not judged');
+// rescheduling a future appointment supersedes it (not a no-show)
+$b->setAppointment($pNew['id'], $NOW + 5 * $D); $b->setAppointment($pNew['id'], $NOW + 9 * $D);
+ok((int)$bdb->one('SELECT COUNT(*) n FROM appointments WHERE patient_id = ? AND superseded = 0', [$pNew['id']])['n'] === 1, 'reschedule supersedes the old appointment');
+ok($b->behavior($NOW + 6 * $D)['patients'][$pNew['id']]['missedAppts'] === 0, 'superseded appointment never counts as missed');
+ok((int)$bdb->one("SELECT COUNT(*) n FROM events WHERE patient_id = ? AND type = 'appt_set'", [$pNew['id']])['n'] === 2, 'appointment changes are logged');
+// deleted patient drops out
+$bdb->deletePatient($pLost['id']);
+$B = $b->behavior($NOW);
+ok($B['funnel']['registered'] === 6 && $B['segments']['lost'] === 0 && !isset($B['patients'][$pLost['id']]), 'deleted patient drops out of every count');
+// once-per-window logging
+$bdb->logEventOnce('link_opened', $pNew, '', 3600000); $bdb->logEventOnce('link_opened', $pNew, '', 3600000);
+ok((int)$bdb->one("SELECT COUNT(*) n FROM events WHERE patient_id = ? AND type = 'link_opened'", [$pNew['id']])['n'] === 1, 'link opened logged once per window');
+// thresholds are editable and lost > overdue is enforced
+$pr = $b->saveProgram(['overdueDays' => 60, 'lostDays' => 30]);
+ok($pr['overdueDays'] === 60 && $pr['lostDays'] === 120, 'lostDays forced above overdueDays');
+ok($b->behavior($NOW)['patients'][$pEdge['id']]['segment'] === 'regular', 'thresholds applied');
+ok(isset($b->state()['behavior']['funnel']), 'state() includes behaviour');
+
 echo "\n$pass passed, $fail failed\n";
 exec('rm -rf ' . escapeshellarg($sb));
 exit($fail ? 1 : 0);

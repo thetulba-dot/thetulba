@@ -64,6 +64,7 @@ echo "== install page"
 PAGE=$(curl -s "$INST"); t "landing 200" "$(code $INST)" 200
 tc "landing offers Apple" "$PAGE" "apple.pkpass"; tc "landing offers Google" "$PAGE" "/google"
 tn "landing never shows the patient name" "$PAGE" "أحمد"
+tc "landing tells patients visits are recorded" "$PAGE" "بتسجّل إضافة الكارت وزياراتك"
 tc "CSP header on landing" "$(curl -s -D - -o /dev/null $INST)" "Content-Security-Policy"
 t "unknown install token => 410" "$(code $BASE/w/AAAAAAAAAAAAAAAAAAAAAAAA)" 410
 curl -s -o "$SB/card.pkpass" -D "$SB/h.txt" "$INST/apple.pkpass"
@@ -104,6 +105,14 @@ tc "after check-in the pass shows up as updated" "$LIST2" "$SERIAL"
 t "second scan same day => no stamp" "$(curl -s -H "$K" -H 'Content-Type: application/json' -d "{\"code\":\"$CARD\"}" $BASE/api/checkin | jq_ "d['stamped']")" False
 t "install token is NOT accepted as check-in code" "$(code -H "$K" -H 'Content-Type: application/json' -d "{\"code\":\"$TOKEN\"}" $BASE/api/checkin)" 404
 t "log endpoint 200" "$(code -X POST -H 'Content-Type: application/json' -d '{"logs":["x"]}' $BASE/apple/v1/log)" 200
+
+echo "== behaviour signals"
+EVS=$(curl -s -H "$K" $BASE/api/state | python3 -c "import sys,json; d=json.load(sys.stdin); import collections; c=collections.Counter(e['type'] for e in d['events'] if e['patientId']=='$ID'); print(c['link_opened'], c['pass_downloaded'], c['pass_fetched'])")
+t "landing opened twice => link_opened logged once" "$(echo $EVS | cut -d' ' -f1)" 1
+t "pkpass download logged once" "$(echo $EVS | cut -d' ' -f2)" 1
+t "iPhone fetching the updated card is logged" "$(echo $EVS | cut -d' ' -f3)" 1
+BH=$(curl -s -H "$K" $BASE/api/state | jq_ "d['behavior']['patients']['$ID']['linkOpened'], d['behavior']['funnel']['registered'] >= 1")
+t "behaviour block in state" "$BH" "True True"
 
 echo "== notification is honest when Apple cannot be reached"
 N=$(curl -s -H "$K" -H 'Content-Type: application/json' -d "{\"patientIds\":[\"$ID\"],\"message\":\"تذكير {الاسم}\"}" $BASE/api/notifications)
