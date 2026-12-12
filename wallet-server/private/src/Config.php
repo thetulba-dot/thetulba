@@ -23,7 +23,24 @@ final class Config
         }
         $cfg = require $file;
         if (!is_array($cfg)) throw new RuntimeException('ملف config.php لازم يرجّع مصفوفة.');
+        // Keys made by the /setup page (no file editing needed) take precedence over config.php.
+        $sec = self::secretsFile();
+        if (is_file($sec)) {
+            $extra = require $sec;
+            if (is_array($extra)) foreach (['admin_key', 'app_secret'] as $k) {
+                if (isset($extra[$k]) && is_string($extra[$k]) && strlen($extra[$k]) >= 24) $cfg[$k] = $extra[$k];
+            }
+        }
         self::$cfg = $cfg;
+    }
+
+    public static function secretsFile(): string { return self::$privateDir . '/storage/secrets.php'; }
+
+    /** Setup page is open only while the owner has created this empty file in the private folder (via cPanel). */
+    public static function setupOpenFile(): string
+    {
+        foreach (['setup-open', 'setup-open.txt'] as $n) if (is_file(self::$privateDir . '/' . $n)) return self::$privateDir . '/' . $n;
+        return '';
     }
 
     /** Test helper. */
@@ -125,9 +142,9 @@ final class Config
             $rows[] = ['key' => $key, 'ok' => $ok, 'label' => $label, 'hint' => $ok ? '' : $hint];
         };
         $add('admin_key', strlen((string)self::get('admin_key', '')) >= 24 && stripos((string)self::get('admin_key'), 'CHANGE') === false,
-            'مفتاح الإدارة قوي', 'غيّر admin_key في config.php لنص عشوائي طويل (24 حرف أو أكتر).');
+            'مفتاح الإدارة قوي', 'افتح صفحة /setup لتجهيز المفاتيح، أو غيّر admin_key في config.php لنص عشوائي طويل.');
         $add('app_secret', strlen((string)self::get('app_secret', '')) >= 24 && stripos((string)self::get('app_secret'), 'CHANGE') === false,
-            'app_secret قوي', 'غيّر app_secret في config.php لنص عشوائي طويل.');
+            'app_secret قوي', 'افتح صفحة /setup لتجهيز المفاتيح، أو غيّر app_secret في config.php.');
         $add('https', self::httpsOk(), 'الموقع على HTTPS', 'public_url لازم يبدأ بـ https://');
         $ap = self::appleProblems();
         $add('apple', $ap === [], 'Apple Wallet جاهز', implode(' ', $ap));

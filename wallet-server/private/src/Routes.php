@@ -19,6 +19,7 @@ final class Routes
         $m = [];
         if ($path === '/health') { Util::json(['ok' => true]); return; }
         if ($path === '/admin') { self::adminPage(); return; }
+        if ($path === '/setup') { self::setup($method); return; }
         if (preg_match('#^/w/([A-Za-z0-9_-]{16,64})(/apple\.pkpass|/google)?$#', $path, $m) && $method === 'GET') { self::install($m[1], $m[2] ?? ''); return; }
         if (strpos($path, '/apple/v1/') === 0) { self::appleService($method, substr($path, strlen('/apple/v1')) ); return; }
         if (preg_match('#^/google/callback/([a-f0-9]{32})$#', $path, $m) && $method === 'POST') { self::googleCallback($m[1]); return; }
@@ -214,6 +215,66 @@ final class Routes
     }
 
     /* ================= admin ================= */
+    /**
+     * First-run keys without editing config.php (hard on a phone).
+     * Works only while the owner has created an empty file named `setup-open` in the private folder
+     * (proof of cPanel access). Generates admin_key (shown once) and app_secret (never shown, kept
+     * on reruns so installed cards keep updating), saves them in storage/secrets.php, then closes itself.
+     */
+    private static function setup(string $method): void
+    {
+        $page = function (string $body, int $code = 200) {
+            http_response_code($code);
+            header('Content-Type: text/html; charset=utf-8');
+            header("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
+            header('Cache-Control: no-store');
+            echo '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>تجهيز المفاتيح</title><style>'
+                . 'body{margin:0;background:#edf2f0;color:#1c2b2d;font:17px/1.7 "Segoe UI",Tahoma,sans-serif;padding:16px}'
+                . '.c{background:#fbfdfc;border:1px solid #d3dfdc;border-radius:14px;padding:22px;max-width:460px;margin:24px auto}'
+                . 'h1{font-size:22px;margin:0 0 10px}p,li{color:#3d5357}button{width:100%;font:inherit;font-weight:700;background:#0f6b63;color:#fff;border:0;border-radius:10px;padding:14px}'
+                . '.k{direction:ltr;font:18px/1.6 ui-monospace,Menlo,monospace;word-break:break-all;background:#fff6dc;border:2px dashed #c9a43a;border-radius:10px;padding:14px;user-select:all;-webkit-user-select:all}'
+                . '.w{background:#fde8e4;border-radius:10px;padding:10px 12px;color:#7a2a1d}'
+                . '</style></head><body><div class="c">' . $body . '</div></body></html>';
+        };
+        $open = Config::setupOpenFile();
+        if ($open === '') {
+            $page('<h1>صفحة التجهيز مقفولة</h1><p>عشان تفتحها: من cPanel ← File Manager ← فولدر <b>wallet-private</b> ← اضغط <b>+ File</b> واكتب الاسم <b dir="ltr">setup-open</b> ← Create New File. وبعدين افتح الصفحة دي تاني.</p>', 403);
+            return;
+        }
+        if ($method !== 'POST') {
+            $page('<h1>تجهيز مفتاح الإدارة</h1><p>الزرار ده بيعمل مفتاح دخول جديد لصفحة الإدارة ويظهره لك مرة واحدة بس. أي مفتاح قديم هيبطل.</p>'
+                . '<form method="post"><button type="submit">اعمل المفتاح</button></form>');
+            return;
+        }
+        $origin = self::header('Origin');
+        $ownHost = (string)($_SERVER['HTTP_HOST'] ?? '');
+        $originHost = (string)parse_url($origin, PHP_URL_HOST) . (parse_url($origin, PHP_URL_PORT) ? ':' . parse_url($origin, PHP_URL_PORT) : '');
+        if ($origin !== '' && $origin !== 'null' && $origin !== Config::origin() && strcasecmp($originHost, $ownHost) !== 0) {
+            $page('<h1>طلب مرفوض</h1>', 403); return;
+        }
+        $file = Config::secretsFile();
+        $old = is_file($file) ? (require $file) : [];
+        $old = is_array($old) ? $old : [];
+        $app = (isset($old['app_secret']) && is_string($old['app_secret']) && strlen($old['app_secret']) >= 24) ? $old['app_secret'] : Util::b64url(random_bytes(30));
+        $admin = Util::b64url(random_bytes(30));
+        $php = "<?php\n// Made by the /setup page. Keep private; overrides admin_key/app_secret in config.php.\nreturn " . var_export(['admin_key' => $admin, 'app_secret' => $app], true) . ";\n";
+        $dir = dirname($file);
+        if (!is_dir($dir) || !is_writable($dir)) { $page('<h1>مش قادر أحفظ</h1><p>فولدر wallet-private/storage مش قابل للكتابة.</p>', 500); return; }
+        $tmp = $dir . '/.secrets-' . bin2hex(random_bytes(6)) . '.tmp';
+        if (@file_put_contents($tmp, $php, LOCK_EX) === false || !@chmod($tmp, 0600) || !@rename($tmp, $file)) {
+            @unlink($tmp);
+            $page('<h1>مش قادر أحفظ</h1><p>حصلت مشكلة وأنا بكتب الملف. جرّب تاني.</p>', 500); return;
+        }
+        if (function_exists('opcache_invalidate')) @opcache_invalidate($file, true);
+        $closed = @unlink($open);
+        $page('<h1>المفتاح جاهز</h1><p>انسخه دلوقتي في Notes على موبايلك. <b>الصفحة دي مش هتظهره تاني</b>، وما تبعتهوش لحد ولا تصوّره.</p>'
+            . '<div class="k">' . htmlspecialchars($admin, ENT_QUOTES, 'UTF-8') . '</div>'
+            . '<p>اضغط على المفتاح ضغطة طويلة ← Copy.</p>'
+            . '<p>بعدها افتح صفحة الإدارة <b dir="ltr">' . htmlspecialchars(Config::basePath() . '/admin', ENT_QUOTES, 'UTF-8') . '</b> وادخل بيه.</p>'
+            . ($closed ? '<p>صفحة التجهيز اتقفلت لوحدها.</p>' : '<p class="w">مقدرتش أمسح ملف setup-open. امسحه بنفسك من File Manager دلوقتي.</p>')
+            . '<p>لو المفتاح ضاع: اعمل ملف setup-open تاني وافتح الصفحة دي. هيطلع مفتاح جديد، والكروت اللي عند المرضى هتفضل شغالة.</p>');
+    }
+
     private static function adminPage(): void
     {
         $f = Config::$privateDir . '/admin.html'; // lives in private/: never reachable as a static file

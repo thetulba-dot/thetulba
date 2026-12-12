@@ -162,6 +162,27 @@ G=$(curl -s -w '|%{http_code}' http://127.0.0.1:8098/health)
 tc "refuses to boot when private is inside the web root (503)" "$G" "|503"
 tc "... with a clear Arabic message" "$G" "مجلد private"
 
+echo "== /setup page: keys without editing config.php"
+t "setup closed without setup-open file => 403" "$(code $BASE/setup)" 403
+t "setup POST closed => 403" "$(code -X POST $BASE/setup)" 403
+touch "$SB/private/setup-open"
+tc "setup open shows the button" "$(curl -s $BASE/setup)" "اعمل المفتاح"
+t "cross-site POST refused" "$(code -X POST -H 'Origin: https://evil.example' $BASE/setup)" 403
+APP_BEFORE=$(curl -s -H "$K" $BASE/api/state | md5sum)
+R=$(curl -s -X POST $BASE/setup); NK=$(grep -o '<div class="k">[^<]*' <<<"$R" | sed 's/.*>//')
+t "new admin key shown (40 chars)" "${#NK}" 40
+t "setup-open removed => closed again" "$(code $BASE/setup)" 403
+t "secrets file is 0600" "$(stat -c %a "$SB/private/storage/secrets.php")" 600
+t "secrets not reachable from web" "$(code $BASE/storage/secrets.php)" 404
+sleep 1
+t "new key works" "$(code -H "X-Admin-Key: $NK" $BASE/api/state)" 200
+t "old config.php key no longer works" "$(code -H "$K" $BASE/api/state)" 401
+APP1=$(php -r 'echo (require $argv[1])["app_secret"];' "$SB/private/storage/secrets.php")
+touch "$SB/private/setup-open"; curl -s -o /dev/null -X POST $BASE/setup
+APP2=$(php -r 'echo (require $argv[1])["app_secret"];' "$SB/private/storage/secrets.php")
+t "rerun keeps app_secret (installed cards keep updating)" "$APP1" "$APP2"
+K="X-Admin-Key: $(php -r 'echo (require $argv[1])["admin_key"];' "$SB/private/storage/secrets.php")"
+
 echo "== brute force throttle (last: it locks this IP)"
 for i in 1 2 3 4 5; do curl -s -o /dev/null -H 'X-Admin-Key: bad' $BASE/api/state; done
 t "6th attempt with the CORRECT key is locked out => 429" "$(code -H "$K" $BASE/api/state)" 429
