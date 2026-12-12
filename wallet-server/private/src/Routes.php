@@ -256,7 +256,7 @@ final class Routes
         $old = is_file($file) ? (require $file) : [];
         $old = is_array($old) ? $old : [];
         $app = (isset($old['app_secret']) && is_string($old['app_secret']) && strlen($old['app_secret']) >= 24) ? $old['app_secret'] : Util::b64url(random_bytes(30));
-        $admin = Util::b64url(random_bytes(30));
+        $admin = bin2hex(random_bytes(20)); // letters+digits only: one long-press on a phone selects all of it
         $php = "<?php\n// Made by the /setup page. Keep private; overrides admin_key/app_secret in config.php.\nreturn " . var_export(['admin_key' => $admin, 'app_secret' => $app], true) . ";\n";
         $dir = dirname($file);
         if (!is_dir($dir) || !is_writable($dir)) { $page('<h1>مش قادر أحفظ</h1><p>فولدر wallet-private/storage مش قابل للكتابة.</p>', 500); return; }
@@ -266,10 +266,11 @@ final class Routes
             $page('<h1>مش قادر أحفظ</h1><p>حصلت مشكلة وأنا بكتب الملف. جرّب تاني.</p>', 500); return;
         }
         if (function_exists('opcache_invalidate')) @opcache_invalidate($file, true);
+        self::$db->throttleReset('adminfail|' . (string)($_SERVER['REMOTE_ADDR'] ?? '?')); // owner proved cPanel access: lift the lockout
         $closed = @unlink($open);
         $page('<h1>المفتاح جاهز</h1><p>انسخه دلوقتي في Notes على موبايلك. <b>الصفحة دي مش هتظهره تاني</b>، وما تبعتهوش لحد ولا تصوّره.</p>'
             . '<div class="k">' . htmlspecialchars($admin, ENT_QUOTES, 'UTF-8') . '</div>'
-            . '<p>اضغط على المفتاح ضغطة طويلة ← Copy.</p>'
+            . '<p>اضغط على المفتاح ضغطة طويلة ← Copy. بعد ما تلصقه في Notes قارن أول 4 وآخر 4 حروف بالمكتوب هنا.</p>'
             . '<p>بعدها افتح صفحة الإدارة <b dir="ltr">' . htmlspecialchars(Config::basePath() . '/admin', ENT_QUOTES, 'UTF-8') . '</b> وادخل بيه.</p>'
             . ($closed ? '<p>صفحة التجهيز اتقفلت لوحدها.</p>' : '<p class="w">مقدرتش أمسح ملف setup-open. امسحه بنفسك من File Manager دلوقتي.</p>')
             . '<p>لو المفتاح ضاع: اعمل ملف setup-open تاني وافتح الصفحة دي. هيطلع مفتاح جديد، والكروت اللي عند المرضى هتفضل شغالة.</p>');

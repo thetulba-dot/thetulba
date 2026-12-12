@@ -395,7 +395,7 @@ function showLogin(msg) {
   $('.tabs').hidden = true;
   view.innerHTML = `<form class="panel login" novalidate>
     <h2>دخول الإدارة</h2>
-    <label class="field"><span>مفتاح الإدارة (admin_key من ملف config.php)</span><input type="password" name="k" autocomplete="off" dir="ltr"></label>
+    <label class="field"><span>مفتاح الإدارة (من صفحة التجهيز /setup)</span><input type="password" name="k" autocomplete="off" autocapitalize="off" spellcheck="false" dir="ltr"></label>
     <p class="err" ${msg ? '' : 'hidden'}>${esc(msg || '')}</p>
     <button class="btn primary" type="submit">دخول</button>
   </form>`;

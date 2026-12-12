@@ -199,5 +199,9 @@ K="X-Admin-Key: $(php -r 'echo (require $argv[1])["admin_key"];' "$SB/private/st
 echo "== brute force throttle (last: it locks this IP)"
 for i in 1 2 3 4 5; do curl -s -o /dev/null -H 'X-Admin-Key: bad' $BASE/api/state; done
 t "6th attempt with the CORRECT key is locked out => 429" "$(code -H "$K" $BASE/api/state)" 429
+touch "$SB/private/setup-open"; R=$(curl -s -X POST $BASE/setup); NK=$(grep -o '<div class="k">[^<]*' <<<"$R" | sed 's/.*>//')
+tc "setup key is letters+digits only (one long-press copies it)" "$NK" '^[0-9a-f]\{40\}$'
+sleep 1
+t "making a new key at /setup lifts the lockout" "$(code -H "X-Admin-Key: $NK" $BASE/api/state)" 200
 
 echo; echo "$PASS passed, $FAIL failed"; [ $FAIL -eq 0 ]
