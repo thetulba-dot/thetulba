@@ -1225,6 +1225,7 @@ function viewSettingsServer() {
       <ul class="status-list">${st.map(x => `<li class="${x.ok ? 'ok' : ''}"><span class="dot" aria-hidden="true"></span><span><b>${esc(x.label)}</b> ${x.ok ? '— تمام' : '— ناقص'}${x.hint ? '<small>' + esc(x.hint) + '</small>' : ''}</span></li>`).join('')}</ul>
       ${platforms.google ? '<div class="row" style="margin-top:12px"><button class="btn" id="g-class">تجهيز كارت Google (مرة واحدة)</button><span class="small muted" id="g-res"></span></div>' : ''}
     </div>
+    <div class="panel" id="applePanel"><h2>شهادة Apple (من غير Mac)</h2><p class="small muted">بيحمّل…</p></div>
     <div class="panel">
       <h2>بيانات العيادة</h2>
       <p class="small">الاسم: <b>${esc(db.settings.clinicName)}</b></p>
@@ -1263,7 +1264,55 @@ function viewSettingsServer() {
     try { const r = await act(() => api('POST', '/google/setup-class')); $('#g-res').textContent = r ? 'اتجهّز (HTTP ' + r.status + ')' : ''; }
     finally { g.disabled = false; }
   });
+  loadAppleSetup();
   $('#logout').addEventListener('click', () => { adminKey = ''; try { sessionStorage.removeItem('wallet-admin-key'); } catch (e) { /* ignore */ } db = defaults(); showLogin(''); });
+}
+
+/* Apple certificate steps: the key is made on the server and never leaves it; only the request is downloaded. */
+async function loadAppleSetup() {
+  const r = await act(() => api('GET', '/apple/setup'));
+  if (r) renderAppleSetup(r.setup);
+}
+function renderAppleSetup(st) {
+  const host = $('#applePanel'); if (!host) return;
+  const mark = ok => `<span class="dot" aria-hidden="true"></span>`;
+  const li = (ok, text, hint) => `<li class="${ok ? 'ok' : ''}">${mark(ok)}<span><b>${text}</b> ${ok ? '— تمام' : '— لسه'}${hint ? '<small>' + hint + '</small>' : ''}</span></li>`;
+  const id = st.certIdentity;
+  host.innerHTML = `<h2>شهادة Apple (من غير Mac)</h2>
+    <p class="small muted">المفتاح السري بيتعمل على السيرفر وما بيطلعش منه. اللي بتنزّله بس "طلب الشهادة".</p>
+    ${st.certsWritable ? '' : '<div class="notice">فولدر certs على الاستضافة مش قابل للكتابة. خلّي صلاحياته 700 أو 755 من File Manager.</div>'}
+    <ol class="small" style="padding-inline-start:20px;line-height:2">
+      <li><button class="btn sm" id="a-csr">نزّل طلب الشهادة</button> ${st.keyExists ? '<span class="muted">(المفتاح موجود — نفس الطلب كل مرة)</span>' : ''}</li>
+      <li>على developer.apple.com: Certificates ← + ← <b>Pass Type ID Certificate</b> ← اختار الـ Pass Type ID ← ارفع الملف اللي نزل ← نزّل <b>pass.cer</b>.</li>
+      <li><label class="btn sm" style="margin:0">ارفع pass.cer<input type="file" id="a-pass" accept=".cer,.pem,.crt" class="sr"></label></li>
+      <li>من apple.com/certificateauthority نزّل <b>Worldwide Developer Relations - G4</b> و<label class="btn sm" style="margin:0">ارفعه هنا<input type="file" id="a-wwdr" accept=".cer,.pem,.crt" class="sr"></label></li>
+    </ol>
+    <ul class="status-list">
+      ${li(st.keyExists, 'المفتاح على السيرفر')}
+      ${li(st.certExists && st.certMatchesKey, 'شهادة الـ Pass Type ID', st.certExists && !st.certMatchesKey ? 'الشهادة مش متطابقة مع المفتاح' : '')}
+      ${li(st.wwdrExists && st.wwdrIssuedCert, 'شهادة Apple WWDR')}
+    </ul>
+    ${id ? `<p class="small" style="margin-top:10px">الشهادة مكتوب فيها: Pass Type ID = <b dir="ltr">${esc(id.passTypeId || '؟')}</b>، Team ID = <b dir="ltr">${esc(id.teamId || '؟')}</b>، صالحة لحد ${esc(fmtDate(id.validTo))}.</p>` : ''}
+    ${st.mismatch && st.mismatch.length ? `<div class="notice">القيم دي مختلفة عن config.php (${esc(st.mismatch.join('، '))}). لو مختلفين الـ iPhone هيرفض الكارت من غير رسالة. عدّل config.php.</div>` : ''}
+    ${!st.config.usesPem ? '<div class="notice">config.php لسه مضبوط على ملف p12. علشان يستخدم الشهادة دي، حط apple.cert_pem_path و key_pem_path و wwdr_path زي config.sample.php.</div>' : ''}
+    <p class="err" id="a-err" hidden></p>`;
+  const err = m => { const e = $('#a-err'); e.hidden = !m; e.textContent = m || ''; };
+  $('#a-csr').addEventListener('click', async () => {
+    const r = await act(() => api('POST', '/apple/csr'));
+    if (!r) return;
+    download('wallet-pass.certSigningRequest', new Blob([r.csr], { type: 'application/pkcs10' }));
+    toast('نزل طلب الشهادة. ارفعه على موقع Apple.'); renderAppleSetup(r.setup);
+  });
+  const upload = kind => async e => {
+    const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+    if (f.size > 20000) { err('الملف كبير جدًا على إنه شهادة.'); return; }
+    const buf = new Uint8Array(await f.arrayBuffer());
+    let bin = ''; for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
+    try { const r = await api('POST', '/apple/cert', { kind, data: btoa(bin) }); err(''); toast(kind === 'pass' ? 'اترفعت شهادة الـ Pass Type ID.' : 'اترفعت شهادة WWDR.'); await act(pull); viewSettings(); }
+    catch (x) { if (x instanceof AuthError) act(() => { throw x; }); else err(x.message); }
+  };
+  $('#a-pass').addEventListener('change', upload('pass'));
+  $('#a-wwdr').addEventListener('change', upload('wwdr'));
 }
 
 /* ================= boot ================= */

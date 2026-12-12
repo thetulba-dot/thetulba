@@ -41,10 +41,12 @@ return [
         'enabled'       => false,
         'team_id'       => '',                          // Apple Developer Team ID
         'pass_type_id'  => 'pass.com.example.clinic',   // Pass Type ID you created
-        'p12_path'      => 'certs/pass.p12',            // Pass Type ID certificate exported as .p12
-        'p12_password'  => '',
-        // alternative to p12: 'cert_pem_path' => 'certs/pass-cert.pem', 'key_pem_path' => 'certs/pass-key.pem', 'key_password' => '',
-        'wwdr_path'     => 'certs/AppleWWDRCAG4.pem',   // Apple WWDR intermediate certificate (PEM)
+        // Made from the admin page (Settings -> Apple certificate), no Mac needed. Keep these three paths as they are.
+        'cert_pem_path' => 'certs/pass-cert.pem',
+        'key_pem_path'  => 'certs/pass-key.pem',
+        'wwdr_path'     => 'certs/wwdr.pem',
+        // alternative (if you already have a .p12 from a Mac): remove cert_pem_path above and set
+        // 'p12_path' => 'certs/pass.p12', 'p12_password' => '...',
         'apns_host'     => 'api.push.apple.com',
     ],
 

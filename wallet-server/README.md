@@ -99,20 +99,28 @@ wallet-server/
 
 ## 4) Apple Wallet
 
-محتاج **حساب Apple Developer مدفوع (حوالي 99$ في السنة)**.
+محتاج **حساب Apple Developer مدفوع (حوالي 99$ في السنة)**. **مش محتاج Mac ولا أي أوامر.**
 
-1. من developer.apple.com → Certificates, Identifiers & Profiles → Identifiers → **Pass Type IDs** → اعمل واحد، مثلًا `pass.com.sdentalcenter.card`.
-2. من الـ Pass Type ID اعمل Certificate (هيطلب CSR). بعد التنزيل حوّله لـ p12 (من Keychain على Mac: Export → `.p12` بباسورد)، أو من غير Mac:
-   ```
-   openssl genrsa -out pass-key.pem 2048
-   openssl req -new -key pass-key.pem -out pass.csr     # ارفع pass.csr لـ Apple
-   openssl x509 -inform der -in pass.cer -out pass-cert.pem
-   ```
-   وفي `config.php` استخدم `cert_pem_path` و`key_pem_path` بدل `p12_path`.
-3. نزّل شهادة **Apple WWDR** من apple.com/certificateauthority (G4) وحوّلها:
-   `openssl x509 -inform der -in AppleWWDRCAG4.cer -out wwdr.pem`
-4. ارفع الشهادات في `wallet-private/certs/` بس. املأ `team_id` (من Membership) و`pass_type_id` و`p12_password` و`apple.enabled => true`.
-5. لو قراءة p12 فشلت بسبب تشفير قديم (OpenSSL 3): حوّله بـ `openssl pkcs12 -in pass.p12 -nodes -out all.pem` وافصل الشهادة والمفتاح لملفين PEM.
+1. على developer.apple.com: Certificates, Identifiers & Profiles ← Identifiers ← + ← **Pass Type IDs** ← اعمل واحد، مثلًا `pass.com.sdentalcenter.card`.
+2. في `config.php`: حط `team_id` (من صفحة Membership) و`pass_type_id` (اللي عملته) و`apple.enabled => true`، وسيب `cert_pem_path` و`key_pem_path` و`wwdr_path` زي ما هم في `config.sample.php`.
+3. افتح صفحة الإدارة ← الإعدادات ← **شهادة Apple (من غير Mac)**:
+   1. اضغط **نزّل طلب الشهادة**. المفتاح السري بيتعمل على السيرفر في `wallet-private/certs` وما بيطلعش منه، وانت بتنزّل طلب الشهادة بس.
+   2. على موقع Apple: Certificates ← + ← **Pass Type ID Certificate** ← اختار الـ Pass Type ID ← ارفع الملف اللي نزل ← نزّل `pass.cer`.
+   3. ارجع لصفحة الإدارة واضغط **ارفع pass.cer**.
+   4. من apple.com/certificateauthority نزّل **Worldwide Developer Relations - G4** وارفعه من نفس المكان.
+4. التلات بنود يبقوا أخضر، و"Apple Wallet جاهز" في حالة التجهيز يبقى أخضر.
+5. الصفحة بتعرض الـ Pass Type ID والـ Team ID المكتوبين جوه الشهادة. لو مختلفين عن `config.php` بتحذّرك، لأن الـ iPhone بيرفض الكارت من غير ما يقول السبب.
+
+**قواعد:** الصفحة عمرها ما بتستبدل المفتاح. لو عايز تبدأ من الأول، امسح `pass-key.pem` و`pass-cert.pem` و`wwdr.pem` من File Manager. والصفحة بترفض أي شهادة مش معمولة بالطلب ده، أو منتهية، أو WWDR مش هي اللي أصدرتها.
+
+**خطة بديلة** (لو الاستضافة رفضت تعمل المفتاح، وهتقولك كده في نفس المكان): اعمل المفتاح والطلب بـ openssl على أي جهاز، وارفع الملفات بأسماء `pass-key.pem` و`pass-cert.pem` و`wwdr.pem` في `wallet-private/certs`:
+```
+openssl genrsa -out pass-key.pem 2048
+openssl req -new -key pass-key.pem -subj "/CN=Wallet Pass Type ID/C=EG" -out pass.csr   # ارفع pass.csr لـ Apple
+openssl x509 -inform der -in pass.cer -out pass-cert.pem
+openssl x509 -inform der -in AppleWWDRCAG4.cer -out wwdr.pem
+```
+ولو عندك `.p12` من Mac: شيل `cert_pem_path` وحط `p12_path` و`p12_password`.
 
 مهم عن إشعارات Apple: الإشعار على شاشة القفل **مش بيظهر إلا لو قيمة حقل فيه `changeMessage` اتغيّرت**. السيرفر بيعمل كده تلقائيًا (ولو بعتّ نفس النص مرتين بيضيف الوقت عشان القيمة تختلف). الإشعارات لازم تفضل قصيرة وعامة.
 
@@ -148,15 +156,17 @@ wallet-server/
 
 ```
 tests/make-test-certs.sh <dir>        # شهادات وهمية للاختبار فقط
-php tests/run.php <dir>               # 137 فحص: التوقيع، Apple/Google، الولاء، هدية إنهاء العلاج، السلوك، المرضى اللي بيبعدوا، الأمان
+php tests/run.php <dir>               # 156 فحص: التوقيع، شهادة Apple من صفحة الإدارة، Apple/Google، الولاء، الهدية، السلوك، المرضى اللي بيبعدوا، الأمان
 bash tests/http.sh <dir>              # 84 فحص على سيرفر PHP حقيقي
 bash tests/console-e2e.sh <dir>       # 50 فحص للوحة الإدارة في المتصفح
 node tests/parity.cjs                 # نفس البيانات بتطلع نفس الأرقام في السيرفر واللوحة التجريبية
+bash tests/apple-setup-e2e.sh <dir>   # 10 فحص: شهادة Apple من صفحة الإدارة في المتصفح
 ```
 
 ## اللي لازم يتجرّب أول مرة على الحقيقي (ما اتجرّبش هنا)
 
 1. Apple Wallet يقبل الكارت اللي السيرفر ولّده (التوقيع بشهادتك الحقيقية).
+   - وإن Apple تقبل طلب الشهادة المعمول على السيرفر، وإن أماكن الـ Pass Type ID والـ Team ID جوه شهادة Apple الحقيقية زي ما الكود متوقع (اتكتبت من الذاكرة).
 2. إشعار APNs فعلي يوصل للموبايل ويطلع على القفل.
 3. Google: إنشاء القالب، والـ Save link، وإضافة رسالة.
 4. تحقق توقيع callbacks من Google بالمفاتيح الحقيقية (الاختبار هنا متّسق مع نفسه بس).

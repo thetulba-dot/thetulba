@@ -303,6 +303,17 @@ final class Routes
                 Util::json($svc->notify($ids, $msg, !empty($b['winback']))); return;
             }
             if ($method === 'PUT' && $rest === '/program') { Util::json(['program' => $svc->saveProgram(self::body())]); return; }
+            if ($method === 'GET' && $rest === '/apple/setup') { Util::json(['setup' => Apple::setupStatus()]); return; }
+            if ($method === 'POST' && $rest === '/apple/csr') {
+                $r = Apple::csr();
+                $r['ok'] ? Util::json(['csr' => $r['csr'], 'created' => $r['created'], 'setup' => Apple::setupStatus()]) : Util::json(['error' => $r['error']], 400); return;
+            }
+            if ($method === 'POST' && $rest === '/apple/cert') {
+                $b = self::body();
+                $bytes = base64_decode((string)($b['data'] ?? ''), true);
+                $r = Apple::installCert((string)($b['kind'] ?? ''), $bytes === false ? '' : $bytes);
+                $r['ok'] ? Util::json(['setup' => $r['setup']]) : Util::json(['error' => $r['error']], 400); return;
+            }
             if ($method === 'POST' && $rest === '/google/setup-class') {
                 if (!Config::googleEnabled()) { Util::json(['error' => 'Google Wallet غير مجهّز', 'problems' => Config::googleProblems()], 400); return; }
                 $r = Google::ensureClass();

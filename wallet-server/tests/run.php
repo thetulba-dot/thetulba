@@ -4,7 +4,7 @@
  * Run: php tests/run.php <certs-dir>   (create certs with tests/make-test-certs.sh)
  */
 error_reporting(E_ALL);
-set_error_handler(function ($no, $str, $file, $line) { throw new ErrorException($str, 0, $no, $file, $line); });
+set_error_handler(function ($no, $str, $file, $line) { if (!(error_reporting() & $no)) return false; throw new ErrorException($str, 0, $no, $file, $line); }); // respects @ like production
 $certs = rtrim($argv[1] ?? '', '/');
 if (!$certs || !is_file("$certs/pass.p12")) { fwrite(STDERR, "usage: php tests/run.php <certs-dir>\n"); exit(2); }
 $root = dirname(__DIR__);
@@ -398,6 +398,61 @@ $b->notify([$xMiss['id']], 'وحشتنا تاني', true);
 ok((int)$bdb->one("SELECT COUNT(*) n FROM contacts WHERE patient_id = ? AND channel = 'wallet'", [$xMiss['id']])['n'] === $before + 1, 'failed send logs no contact');
 $bdb->deletePatient($xMiss['id']);
 ok((int)$bdb->one('SELECT COUNT(*) n FROM contacts WHERE patient_id = ?', [$xMiss['id']])['n'] === 0, 'delete removes contacts');
+
+section('Apple certificate from the admin page (no Mac)');
+$as = "$sb/applesetup"; @mkdir("$as/certs", 0700, true); @mkdir("$as/storage", 0700, true);
+$ac = $cfg; $ac['db']['path'] = 'storage/a.sqlite';
+unset($ac['apple']['p12_path'], $ac['apple']['p12_password']);
+$ac['apple'] += ['cert_pem_path' => 'certs/pass-cert.pem', 'key_pem_path' => 'certs/pass-key.pem'];
+$ac['apple']['wwdr_path'] = 'certs/wwdr.pem';
+Config::set($ac, $as, "$root/public");
+ok(!Config::appleEnabled(), 'apple off before any certificate');
+$r1 = Apple::csr(); $k1 = file_get_contents("$as/certs/pass-key.pem");
+$r2 = Apple::csr(); $k2 = file_get_contents("$as/certs/pass-key.pem");
+ok($r1['ok'] && $r1['created'] && $r2['ok'] && !$r2['created'] && $k1 === $k2, 'key created once; second request reuses it');
+ok((fileperms("$as/certs/pass-key.pem") & 0777) === 0600, 'key file is 0600');
+$csrPub = openssl_pkey_get_details(openssl_csr_get_public_key($r2['csr']))['key'];
+$keyPub = openssl_pkey_get_details(openssl_pkey_get_private($k1))['key'];
+ok($csrPub === $keyPub, 'request carries the server key');
+ok(strpos(json_encode($r1) . json_encode($r2) . json_encode(Apple::setupStatus()), 'PRIVATE KEY') === false, 'no private key in any result');
+// "Apple" issues the cert: signed by the test WWDR with Apple-like subject fields
+$caCert = file_get_contents("$certs/wwdr.pem"); $caKey = file_get_contents("$certs/wwdr.key");
+$appleKey = openssl_pkey_get_private($k1);
+$csrApple = openssl_csr_new(['UID' => 'pass.com.test.clinic', 'commonName' => 'Pass Type ID: pass.com.test.clinic', 'organizationalUnitName' => 'TEAM123456', 'countryName' => 'US'], $appleKey, ['digest_alg' => 'sha256']);
+$x = openssl_csr_sign($csrApple, $caCert, $caKey, 30, ['digest_alg' => 'sha256']); $issuedPem = ''; openssl_x509_export($x, $issuedPem);
+$der = base64_decode(preg_replace('/-----[^-]+-----|\s/', '', $issuedPem));
+$bad = function ($kind, $bytes, $label) use ($as) {
+    $before = glob("$as/certs/*"); $r = Apple::installCert($kind, $bytes);
+    ok(!$r['ok'] && glob("$as/certs/*") === $before, $label);
+};
+$bad('wwdr', file_get_contents("$certs/wwdr.pem"), 'WWDR before the pass cert => refused, nothing written');
+$bad('pass', file_get_contents("$certs/pass.pem"), 'cert for another key => refused, nothing written');
+$bad('pass', 'not a certificate at all', 'garbage => refused');
+$bad('pass', str_repeat('A', 30000), 'oversized => refused');
+$ri = Apple::installCert('pass', $der);
+ok($ri['ok'] && $ri['setup']['certMatchesKey'], 'issued cert (DER .cer) accepted, matches key');
+ok($ri['setup']['certIdentity']['passTypeId'] === 'pass.com.test.clinic' && $ri['setup']['certIdentity']['teamId'] === 'TEAM123456' && $ri['setup']['mismatch'] === [], 'identity read from the cert matches config');
+$bad('wwdr', file_get_contents("$certs/root.pem"), 'WWDR that did not issue the cert => refused');
+ok(Apple::installCert('wwdr', file_get_contents("$certs/wwdr.pem"))['ok'], 'right WWDR (PEM) accepted');
+$st = Apple::setupStatus();
+ok($st['keyExists'] && $st['certExists'] && $st['wwdrExists'] && $st['wwdrIssuedCert'], 'setup status all green');
+ok(Config::appleEnabled() && Config::appleProblems() === [], 'apple enabled with the PEM pair and no p12');
+$adb = Db::connect(); $asv = new Service($adb);
+$AP = $asv->createPatient('شهادة', '01090000000')['patient'];
+$pk = Apple::buildPkpass($AP, $asv->program());
+$zd = "$sb/pk2"; @mkdir($zd); file_put_contents("$zd/c.pkpass", $pk);
+$z = new ZipArchive(); $z->open("$zd/c.pkpass"); $z->extractTo($zd); $z->close();
+exec('openssl cms -verify -inform DER -in ' . escapeshellarg("$zd/signature") . ' -content ' . escapeshellarg("$zd/manifest.json") . ' -binary -CAfile ' . escapeshellarg("$certs/root.pem") . ' -purpose any -out /dev/null 2>&1', $o3, $rc3);
+ok($rc3 === 0, 'pkpass signed with the server-made key verifies against the chain');
+$seen = null; Outbound::$handler = function ($req) use (&$seen) { $seen = $req; return ['status' => 200, 'body' => '', 'error' => null]; };
+Apple::push(str_repeat('ab', 32));
+ok($seen && $seen['opt']['cert'] === "$as/certs/pass-cert.pem" && $seen['opt']['key'] === "$as/certs/pass-key.pem", 'APNs uses the PEM pair');
+// a different cert config mismatch is shown
+$mm = $ac; $mm['apple']['team_id'] = 'OTHER00000'; Config::set($mm, $as, "$root/public");
+ok(Apple::setupStatus()['mismatch'] === ['team_id'], 'team id mismatch with config is reported');
+Config::set($ac, $as, "$root/public");
+// re-installing the same cert keeps the WWDR; key is never replaced by the API
+ok(Apple::installCert('pass', $issuedPem)['ok'] && is_file("$as/certs/wwdr.pem") && file_get_contents("$as/certs/pass-key.pem") === $k1, 'reinstall keeps WWDR and key');
 
 echo "\n$pass passed, $fail failed\n";
 exec('rm -rf ' . escapeshellarg($sb));

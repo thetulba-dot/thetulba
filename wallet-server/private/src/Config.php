@@ -90,6 +90,11 @@ final class Config
         $cert = self::path((string)self::get('apple.cert_pem_path', ''));
         if (!(($p12 && is_file($p12)) || ($cert && is_file($cert)))) {
             $p[] = 'شهادة الـ Pass Type ID مش موجودة (apple.p12_path أو apple.cert_pem_path).';
+        } elseif ($cert && is_file($cert)) {
+            $key = self::path((string)self::get('apple.key_pem_path', '')) ?: $cert;
+            $k = is_file($key) ? @openssl_pkey_get_private('file://' . $key, (string)self::get('apple.key_password', '')) : false;
+            if (!$k) $p[] = 'مفتاح الشهادة (apple.key_pem_path) مش موجود أو مش مقروء.';
+            elseif (!@openssl_x509_check_private_key((string)file_get_contents($cert), $k)) $p[] = 'شهادة Apple مش متطابقة مع المفتاح.';
         }
         if (!function_exists('curl_init')) $p[] = 'cURL غير متاح (لازم لإرسال الإشعارات).';
         elseif (!defined('CURL_HTTP_VERSION_2_0') || !(curl_version()['features'] & CURL_VERSION_HTTP2)) {
