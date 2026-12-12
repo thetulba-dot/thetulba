@@ -156,6 +156,21 @@ const ok = (n, c, extra) => { c ? pass++ : fail++; console.log((c ? '  ok   ' : 
   await page.click('[data-open]'); await page.waitForSelector('.bh');
   ok('patient detail shows behaviour summary', /زيارة/.test(await page.textContent('.bh')));
 
+  // drifting patients (server mode): a patient registered with a visit long ago shows up; WhatsApp href is checked, never clicked
+  execSync(`php -r '$p=new PDO("sqlite:${SB}/private/storage/t.sqlite"); $p->exec("UPDATE patients SET last_visit_at=" . (round(microtime(true)*1000) - 200*86400000) . ", next_appt_at=NULL"); $p->exec("UPDATE appointments SET at=" . (round(microtime(true)*1000) - 300*86400000));'`);
+  await page.click('[data-tab=drift]'); await page.waitForSelector('.strip');
+  await page.reload(); await page.waitForSelector('.tabs'); await page.click('[data-tab=drift]'); await page.waitForSelector('.drow');
+  ok('drift list shows the patient (server-computed)', /سارة/.test(await page.textContent('#dlist')));
+  const wa = await page.getAttribute('.drow [data-wa]', 'href');
+  ok('WhatsApp link normalised to 20…', wa.startsWith('https://wa.me/201001234567?text='), wa);
+  await page.click('.drow [data-dact=log]'); await page.click('.dlog [data-oc=no_answer]');
+  await page.waitForFunction(() => /اتسجّل: اتصال/.test(document.querySelector('#toast').textContent));
+  ok('contact logged on server', /ما ردش/.test(await page.textContent('.drow .last')));
+  await page.click('.drow [data-dact=visit]');
+  await page.waitForFunction(() => /اتسجّلت زيارة/.test(document.querySelector('#toast').textContent));
+  ok('visit by id removes the patient from the list', (await page.locator('.drow').count()) === 0);
+  ok('returned after contact counted', /رجع 1،/.test(await page.textContent('.panel:has(h3:text("نتيجة المتابعة"))')));
+
   // logout
   await page.click('[data-tab=settings]'); await page.click('#logout');
   ok('logout returns to login', await page.locator('.login').count() === 1);

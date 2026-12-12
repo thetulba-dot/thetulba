@@ -65,6 +65,7 @@ final class Db
                 completion_status VARCHAR(12) NOT NULL DEFAULT 'none',
                 treatment_done_at $big NULL,
                 completions_redeemed INTEGER NOT NULL DEFAULT 0,
+                no_contact INTEGER NOT NULL DEFAULT 0,
                 message VARCHAR(300) NOT NULL DEFAULT '',
                 message_at $big NULL,
                 updated_at $big NOT NULL,
@@ -92,6 +93,13 @@ final class Db
                 at $big NOT NULL,
                 created_at $big NOT NULL,
                 superseded INTEGER NOT NULL DEFAULT 0
+            )",
+            "CREATE TABLE IF NOT EXISTS contacts (
+                id VARCHAR(40) NOT NULL PRIMARY KEY,
+                patient_id VARCHAR(40) NOT NULL,
+                ts $big NOT NULL,
+                channel VARCHAR(12) NOT NULL,
+                outcome VARCHAR(16) NOT NULL
             )",
             "CREATE TABLE IF NOT EXISTS settings (k VARCHAR(64) NOT NULL PRIMARY KEY, v TEXT NOT NULL)",
             "CREATE TABLE IF NOT EXISTS throttle (k VARCHAR(120) NOT NULL PRIMARY KEY, n INTEGER NOT NULL, reset_at $big NOT NULL)",
@@ -187,7 +195,7 @@ final class Db
     public function updatePatient(string $id, array $fields): void
     {
         $allowed = ['name', 'phone', 'phone_key', 'install_token', 'install_open', 'install_expires_at', 'install_hits', 'pass_status', 'platform',
-            'added_at', 'removed_at', 'visits', 'last_visit_at', 'last_notif_at', 'stamps', 'redeemed', 'last_stamp_at', 'next_appt_at', 'completion_status', 'treatment_done_at', 'completions_redeemed', 'message', 'message_at', 'updated_at'];
+            'added_at', 'removed_at', 'visits', 'last_visit_at', 'last_notif_at', 'stamps', 'redeemed', 'last_stamp_at', 'next_appt_at', 'completion_status', 'treatment_done_at', 'completions_redeemed', 'no_contact', 'message', 'message_at', 'updated_at'];
         $sets = []; $args = [];
         foreach ($fields as $k => $v) {
             if (!in_array($k, $allowed, true)) throw new InvalidArgumentException("bad field $k");
@@ -205,6 +213,7 @@ final class Db
         $this->run('DELETE FROM patients WHERE id = ?', [$id]);
         $this->run('DELETE FROM events WHERE patient_id = ?', [$id]);
         $this->run('DELETE FROM appointments WHERE patient_id = ?', [$id]);
+        $this->run('DELETE FROM contacts WHERE patient_id = ?', [$id]);
     }
     /** Log once per window (e.g. a patient re-opening the same link several times). */
     public function logEventOnce(string $type, array $patient, string $text, int $windowMs): void

@@ -257,7 +257,7 @@ final class Routes
                 if (!$r['ok']) { Util::json(['error' => $r['error']], 400); return; }
                 Util::json(['patient' => $svc->toApi($r['patient'])], 201); return;
             }
-            if (preg_match('#^/patients/([A-Za-z0-9_-]{6,64})(/reissue|/redeem|/complete|/complete/redeem|/complete/cancel)?$#', $rest, $m)) {
+            if (preg_match('#^/patients/([A-Za-z0-9_-]{6,64})(/reissue|/redeem|/complete|/complete/redeem|/complete/cancel|/visit|/contact|/contact/allow)?$#', $rest, $m)) {
                 $id = $m[1]; $sub = $m[2] ?? '';
                 if ($method === 'DELETE' && $sub === '') { $db->deletePatient($id); Util::json(['ok' => true]); return; }
                 if ($method === 'PATCH' && $sub === '') {
@@ -276,6 +276,15 @@ final class Routes
                     $r = $svc->$fn($id);
                     $r['ok'] ? Util::json(['patient' => $svc->toApi($r['patient'])]) : Util::json(['error' => $r['error']], $r['code']); return;
                 }
+                if ($method === 'POST' && $sub === '/visit') {
+                    $r = $svc->visitById($id);
+                    $r['ok'] ? Util::json(['stamped' => $r['stamped'], 'patient' => $svc->toApi($r['patient'])]) : Util::json(['error' => $r['error']], 404); return;
+                }
+                if ($method === 'POST' && ($sub === '/contact' || $sub === '/contact/allow')) {
+                    $b = self::body();
+                    $r = $sub === '/contact' ? $svc->addContact($id, (string)($b['channel'] ?? ''), (string)($b['outcome'] ?? '')) : $svc->allowContact($id);
+                    $r['ok'] ? Util::json(['patient' => $svc->toApi($r['patient'])]) : Util::json(['error' => $r['error']], $r['code']); return;
+                }
                 if ($method === 'POST' && $sub === '/redeem') {
                     $r = $svc->redeem($id);
                     $r['ok'] ? Util::json(['patient' => $svc->toApi($r['patient'])]) : Util::json(['error' => $r['error']], 400); return;
@@ -291,7 +300,7 @@ final class Routes
                 $ids = array_values(array_filter((array)($b['patientIds'] ?? []), 'is_string'));
                 $msg = (string)($b['message'] ?? '');
                 if (!$ids || trim($msg) === '') { Util::json(['error' => 'اختار مرضى واكتب رسالة'], 400); return; }
-                Util::json($svc->notify($ids, $msg)); return;
+                Util::json($svc->notify($ids, $msg, !empty($b['winback']))); return;
             }
             if ($method === 'PUT' && $rest === '/program') { Util::json(['program' => $svc->saveProgram(self::body())]); return; }
             if ($method === 'POST' && $rest === '/google/setup-class') {

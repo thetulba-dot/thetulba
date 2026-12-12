@@ -336,6 +336,69 @@ ok($pr['overdueDays'] === 60 && $pr['lostDays'] === 120, 'lostDays forced above 
 ok($b->behavior($NOW)['patients'][$pEdge['id']]['segment'] === 'regular', 'thresholds applied');
 ok(isset($b->state()['behavior']['funnel']), 'state() includes behaviour');
 
+section('Drifting patients + follow-up');
+$b->saveProgram(['overdueDays' => 45, 'lostDays' => 120]);
+$setCreated = function ($p, $ts) use ($bdb) { $bdb->run('UPDATE patients SET created_at = ? WHERE id = ?', [$ts, $p['id']]); };
+$xRem = $mk('حذف قديم', '01020000001'); $visit($xRem, $NOW - 200 * $D); $bdb->updatePatient($xRem['id'], ['pass_status' => 'removed', 'added_at' => $NOW - 300 * $D, 'removed_at' => $NOW - 150 * $D]);
+$xNever = $mk('ما جاش', '01020000002'); $setCreated($xNever, $NOW - 90 * $D);
+$xFresh = $mk('لسه متسجّل', '01020000003'); $setCreated($xFresh, $NOW - $D);
+$xMissBack = $mk('فاته ورجع', '01020000004'); $visit($xMissBack, $NOW - 30 * $D); $visit($xMissBack, $NOW - 5 * $D);
+$bdb->run('INSERT INTO appointments (id, patient_id, at, created_at) VALUES (?,?,?,?)', ['m1', $xMissBack['id'], $NOW - 10 * $D, $NOW - 30 * $D]);
+$xMiss = $mk('فاته', '01020000005'); $visit($xMiss, $NOW - 20 * $D);
+$bdb->run('INSERT INTO appointments (id, patient_id, at, created_at) VALUES (?,?,?,?)', ['m2', $xMiss['id'], $NOW - 10 * $D, $NOW - 30 * $D]);
+$xUp = $mk('عنده موعد', '01020000006'); $visit($xUp, $NOW - 80 * $D);
+$bdb->run('INSERT INTO appointments (id, patient_id, at, created_at) VALUES (?,?,?,?)', ['m3', $xUp['id'], $NOW + 3 * $D, $NOW - $D]);
+$xSoon = $mk('قرب', '01020000007'); $visit($xSoon, $NOW - 40 * $D);
+$B = $b->behavior($NOW); $dr = function ($p) use (&$B) { return $B['patients'][$p['id']]; };
+ok($dr($xRem)['drift'] === 'lost', 'removed-card patient at 200 days IS on the drift list');
+ok($dr($xNever)['drift'] === 'overdue' && $dr($xNever)['neverVisited'], 'never-visited patient listed at 90 days');
+ok($dr($xFresh)['drift'] === null, 'never-visited patient NOT listed at 1 day');
+ok($dr($xMissBack)['drift'] === null && $dr($xMissBack)['lastApptMissed'] === false, 'missed appointment followed by a visit is cleared');
+ok($b->behavior($NOW)['patients'][$xMissBack['id']]['segment'] === 'regular', 'segment also clears after the later visit');
+ok($dr($xMiss)['drift'] === 'missed', 'open missed appointment => listed');
+ok($dr($xUp)['drift'] === null, 'patient with an upcoming appointment is not listed');
+ok($dr($xSoon)['drift'] === null && $dr($xSoon)['dueSoon'] === true, 'due soon (within 7 days of the threshold)');
+// contacts + episodes
+ok(($b->addContact($xNever['id'], 'sms', 'booked')['code'] ?? 0) === 400, 'bad channel rejected');
+$b->addContact($xNever['id'], 'call', 'no_answer'); $b->addContact($xNever['id'], 'whatsapp', 'message_sent');
+$B = $b->behavior($NOW);
+ok($B['patients'][$xNever['id']]['contactsSinceLastVisit'] === 2 && $B['patients'][$xNever['id']]['lastContact']['channel'] === 'whatsapp', 'contacts logged, last contact shown');
+$ep0 = $B['drift']['episodes'];
+ok($ep0['total'] >= 1 && $ep0['pending'] >= 1, 'two contacts in one gap = one episode, yesterday = pending (not a failure)');
+$epBefore = $ep0['total'];
+// old contact with no return => not returned
+$bdb->run('INSERT INTO contacts (id, patient_id, ts, channel, outcome) VALUES (?,?,?,?,?)', ['c1', $xRem['id'], $NOW - 60 * $D, 'call', 'no_answer']);
+$B = $b->behavior($NOW);
+ok($B['drift']['episodes']['total'] === $epBefore + 1 && $B['drift']['episodes']['notReturned'] >= 1, 'contact 60 days ago with no visit => not returned');
+// visit recorded by id ends the drift and counts as returned
+$v = $b->visitById($xNever['id']);
+$B = $b->behavior(Util::now());
+ok($v['ok'] && $B['patients'][$xNever['id']]['drift'] === null, 'visit recorded by id removes the patient from the list');
+ok($B['drift']['episodes']['returned'] >= 1, 'returned after contact counted');
+ok(!$b->visitById('nope0000')['ok'], 'visit by unknown id rejected');
+// declined => do-not-contact, enforced by notify
+$missedBefore = $b->behavior($NOW)['drift']['missed'];
+$b->addContact($xMiss['id'], 'call', 'declined');
+ok((int)$bdb->patientBy('id', $xMiss['id'])['no_contact'] === 1, 'declined sets do-not-contact');
+ok(!$b->addContact($xMiss['id'], 'call', 'no_answer')['ok'], 'no more contacts logged after decline');
+$bdb->updatePatient($xMiss['id'], ['pass_status' => 'active', 'platform' => 'ios']);
+$nr = $b->notify([$xMiss['id']], 'أهلًا');
+ok($nr['results'][0]['status'] === 'opted_out' && $nr['summary']['sent'] === 0 && $nr['summary']['opted_out'] === 1, 'notify skips opted-out patients, never counted as sent');
+ok($b->behavior($NOW)['drift']['noContact'] >= 1 && $b->behavior($NOW)['drift']['missed'] === $missedBefore - 1, 'opted-out patient counted separately, not in the list counts');
+$b->allowContact($xMiss['id']);
+ok((int)$bdb->patientBy('id', $xMiss['id'])['no_contact'] === 0 && $b->toApi($bdb->patientBy('id', $xMiss['id']))['noContact'] === false, 'do-not-contact is reversible');
+// winback wallet message logs a contact only when actually sent
+Outbound::$handler = function ($req) { return ['status' => 200, 'body' => '{}', 'error' => null]; };
+$bdb->run('INSERT INTO apple_registrations (device_id, serial, push_token, created_at) VALUES (?,?,?,?)', ['devX', $xMiss['serial'], str_repeat('ab', 32), $NOW]);
+$before = (int)$bdb->one("SELECT COUNT(*) n FROM contacts WHERE patient_id = ? AND channel = 'wallet'", [$xMiss['id']])['n'];
+$r1 = $b->notify([$xMiss['id']], 'وحشتنا', true);
+ok($r1['results'][0]['status'] === 'sent' && (int)$bdb->one("SELECT COUNT(*) n FROM contacts WHERE patient_id = ? AND channel = 'wallet'", [$xMiss['id']])['n'] === $before + 1, 'win-back Wallet message logs a contact when sent');
+Outbound::$handler = function ($req) { return ['status' => 0, 'body' => '', 'error' => 'no network']; };
+$b->notify([$xMiss['id']], 'وحشتنا تاني', true);
+ok((int)$bdb->one("SELECT COUNT(*) n FROM contacts WHERE patient_id = ? AND channel = 'wallet'", [$xMiss['id']])['n'] === $before + 1, 'failed send logs no contact');
+$bdb->deletePatient($xMiss['id']);
+ok((int)$bdb->one('SELECT COUNT(*) n FROM contacts WHERE patient_id = ?', [$xMiss['id']])['n'] === 0, 'delete removes contacts');
+
 echo "\n$pass passed, $fail failed\n";
 exec('rm -rf ' . escapeshellarg($sb));
 exit($fail ? 1 : 0);

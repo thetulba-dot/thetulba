@@ -77,6 +77,7 @@ final class Service
             'nextApptAt' => $n($p['next_appt_at']),
             'completion' => in_array($p['completion_status'], ['none', 'ready', 'redeemed'], true) ? $p['completion_status'] : 'none',
             'treatmentDoneAt' => $n($p['treatment_done_at']), 'completionsRedeemed' => (int)$p['completions_redeemed'],
+            'noContact' => (int)$p['no_contact'] === 1,
         ];
     }
     public function state(): array
@@ -155,6 +156,17 @@ final class Service
     {
         $p = $code === '' ? null : $this->db->patientBy('card_code', $code);
         if (!$p) return ['ok' => false, 'error' => 'الكود ده مش مسجّل.'];
+        return $this->recordVisit($p);
+    }
+    /** Staff record a visit by patient (patient came without the card). */
+    public function visitById(string $id): array
+    {
+        $p = $this->db->patientBy('id', $id);
+        if (!$p) return ['ok' => false, 'error' => 'المريض مش موجود.'];
+        return $this->recordVisit($p);
+    }
+    private function recordVisit(array $p): array
+    {
         $pr = $this->program(); $now = Util::now();
         $cool = $pr['cooldownHours'] * 3600 * 1000;
         $stamped = $p['last_stamp_at'] === null || $now - (int)$p['last_stamp_at'] >= $cool;
@@ -235,6 +247,10 @@ final class Service
         }
         $appts = [];
         foreach ($this->db->all('SELECT patient_id, at FROM appointments WHERE superseded = 0 ORDER BY at') as $a) $appts[$a['patient_id']][] = (int)$a['at'];
+        $contacts = [];
+        foreach ($this->db->all('SELECT patient_id, ts, channel, outcome FROM contacts ORDER BY ts') as $c) $contacts[$c['patient_id']][] = ['ts' => (int)$c['ts'], 'channel' => $c['channel'], 'outcome' => $c['outcome']];
+        $drift = ['missed' => 0, 'overdue' => 0, 'lost' => 0, 'dueSoon' => 0, 'noContact' => 0,
+            'episodes' => ['total' => 0, 'returned' => 0, 'pending' => 0, 'notReturned' => 0]];
 
         $funnel = ['registered' => 0, 'openedLink' => 0, 'addedCard' => 0, 'firstVisit' => 0, 'returned' => 0];
         $segments = ['new' => 0, 'regular' => 0, 'overdue' => 0, 'lost' => 0, 'removed' => 0];
@@ -282,20 +298,85 @@ final class Service
 
             $last = $p['last_visit_at'] !== null ? (int)$p['last_visit_at'] : null;
             $since = $last !== null ? (int)floor(($now - $last) / $day) : null;
+            $missedOpen = $lastPast && !$lastPast['attended'] && !($last !== null && $last > $lastPast['at']);   // a later visit clears it
             if ($p['pass_status'] === 'removed') $seg = 'removed';
             elseif ($nVisits === 0) $seg = 'new';
             elseif ($since !== null && $since >= $pr['lostDays']) $seg = 'lost';
-            elseif (($lastPast && !$lastPast['attended'] && $upcoming === null) || ($since !== null && $since >= $pr['overdueDays'] && $upcoming === null)) $seg = 'overdue';
+            elseif (($missedOpen && $upcoming === null) || ($since !== null && $since >= $pr['overdueDays'] && $upcoming === null)) $seg = 'overdue';
             else $seg = 'regular';
             $segments[$seg]++;
+
+            // drifting away: anchored on the last visit (or registration), whatever the card status
+            $anchor = $last ?? (int)$p['created_at'];
+            $dAnchor = (int)floor(($now - $anchor) / $day);
+            $reason = null;
+            if ($upcoming === null) {
+                if ($dAnchor >= $pr['lostDays']) $reason = 'lost';
+                elseif ($dAnchor >= $pr['overdueDays']) $reason = 'overdue';
+                elseif ($missedOpen) $reason = 'missed';
+            }
+            $dueSoon = $reason === null && $upcoming === null && $dAnchor >= $pr['overdueDays'] - 7;
+            $noContact = (int)$p['no_contact'] === 1;
+            if ($noContact) { if ($reason !== null) $drift['noContact']++; }
+            else { if ($reason !== null) $drift[$reason]++; if ($dueSoon) $drift['dueSoon']++; }
+            // outcome per episode: one episode = the contacts made in one gap between visits
+            $eps = [];
+            foreach ($contacts[$id] ?? [] as $c) {
+                $gap = (int)$p['created_at'];
+                foreach ($visits as $v) if ($v < $c['ts']) $gap = $v;
+                if (!isset($eps[$gap])) $eps[$gap] = $c['ts'];
+            }
+            $inGap = 0;
+            foreach ($eps as $gap => $first) {
+                $drift['episodes']['total']++;
+                $back = false; foreach ($visits as $v) if ($v > $first) { $back = true; break; }
+                if ($back) $drift['episodes']['returned']++;
+                elseif ($now - $first < 30 * $day) $drift['episodes']['pending']++;
+                else $drift['episodes']['notReturned']++;
+            }
+            foreach ($contacts[$id] ?? [] as $c) if ($c['ts'] > $anchor) $inGap++;
+            $lc = $contacts[$id] ?? []; $lastContact = $lc ? end($lc) : null;
+
             $per[$id] = [
+                'drift' => $reason, 'daysSinceAnchor' => $dAnchor, 'dueSoon' => $dueSoon, 'neverVisited' => $last === null,
+                'lastContact' => $lastContact, 'contactsSinceLastVisit' => $inGap, 'noContact' => $noContact,
                 'segment' => $seg, 'daysSinceVisit' => $since, 'linkOpened' => $opened,
-                'pastAppts' => $past, 'missedAppts' => $missed, 'lastApptMissed' => $lastPast ? !$lastPast['attended'] : false,
+                'pastAppts' => $past, 'missedAppts' => $missed, 'lastApptMissed' => (bool)$missedOpen,
                 'upcomingAppt' => $upcoming, 'lastNotifAt' => $lastNotif['at'] ?? null, 'visitAfterLastNotif' => $lastNotif['visitAfter'] ?? null,
             ];
         }
         return ['thresholds' => ['overdueDays' => $pr['overdueDays'], 'lostDays' => $pr['lostDays']],
-            'funnel' => $funnel, 'segments' => $segments, 'notify' => $notify, 'appointments' => $ap, 'patients' => $per];
+            'funnel' => $funnel, 'segments' => $segments, 'notify' => $notify, 'appointments' => $ap, 'drift' => $drift, 'patients' => $per];
+    }
+
+    /* ---------- follow-up of drifting patients ---------- */
+    const CHANNELS = ['call', 'whatsapp', 'wallet'];
+    const OUTCOMES = ['booked', 'no_answer', 'declined', 'message_sent'];
+    private function addContactRow(string $id, string $channel, string $outcome): void
+    {
+        $this->db->run('INSERT INTO contacts (id, patient_id, ts, channel, outcome) VALUES (?,?,?,?,?)', [Util::rand(9), $id, Util::now(), $channel, $outcome]);
+    }
+    /** Staff log a follow-up they actually made. "declined" stops all further contact until undone. */
+    public function addContact(string $id, string $channel, string $outcome): array
+    {
+        $p = $this->db->patientBy('id', $id);
+        if (!$p) return ['ok' => false, 'code' => 404, 'error' => 'المريض مش موجود.'];
+        if (!in_array($channel, ['call', 'whatsapp'], true) || !in_array($outcome, self::OUTCOMES, true)) return ['ok' => false, 'code' => 400, 'error' => 'نوع التواصل أو النتيجة غير صحيحة.'];
+        if ((int)$p['no_contact'] === 1) return ['ok' => false, 'code' => 400, 'error' => 'المريض طلب ما نتواصلش معاه.'];
+        $this->addContactRow($id, $channel, $outcome);
+        if ($outcome === 'declined') $this->db->updatePatient($id, ['no_contact' => 1]);
+        $ch = ['call' => 'اتصال', 'whatsapp' => 'واتساب'][$channel];
+        $oc = ['booked' => 'حجز موعد', 'no_answer' => 'ما ردش', 'declined' => 'طلب ما نتواصلش', 'message_sent' => 'اتبعتت رسالة'][$outcome];
+        $this->db->logEvent('contact', $p, $ch . ' — ' . $oc);
+        return ['ok' => true, 'patient' => $this->db->patientBy('id', $id)];
+    }
+    public function allowContact(string $id): array
+    {
+        $p = $this->db->patientBy('id', $id);
+        if (!$p) return ['ok' => false, 'code' => 404, 'error' => 'المريض مش موجود.'];
+        $this->db->updatePatient($id, ['no_contact' => 0]);
+        $this->db->logEvent('contact_allowed', $p, '');
+        return ['ok' => true, 'patient' => $this->db->patientBy('id', $id)];
     }
 
     /* ---------- keeping passes in sync ---------- */
@@ -319,15 +400,16 @@ final class Service
      * @param string[] $ids
      * @return array{results:array,summary:array}
      */
-    public function notify(array $ids, string $template): array
+    public function notify(array $ids, string $template, bool $winback = false): array
     {
         $template = Util::cleanText($template, 120);
-        $results = []; $sum = ['sent' => 0, 'failed' => 0, 'no_card' => 0, 'unconfigured' => 0];
+        $results = []; $sum = ['sent' => 0, 'failed' => 0, 'no_card' => 0, 'unconfigured' => 0, 'opted_out' => 0];
         $program = $this->program();
         foreach (array_slice(array_values(array_unique($ids)), 0, 500) as $id) {
             $p = $this->db->patientBy('id', (string)$id);
             if (!$p) continue;
             $res = ['id' => $p['id'], 'name' => $p['name'], 'status' => 'failed', 'apple' => null, 'google' => null];
+            if ((int)$p['no_contact'] === 1) { $res['status'] = 'opted_out'; $sum['opted_out']++; $results[] = $res; continue; }
             if ($p['pass_status'] !== 'active') { $res['status'] = 'no_card'; $sum['no_card']++; $results[] = $res; continue; }
             $isIos = $p['platform'] === 'ios'; $isAndroid = $p['platform'] === 'android';
             if (($isIos && !Config::appleEnabled()) || ($isAndroid && !Config::googleEnabled())) { $res['status'] = 'unconfigured'; $sum['unconfigured']++; $results[] = $res; continue; }
@@ -353,6 +435,7 @@ final class Service
                 $res['status'] = 'sent'; $sum['sent']++;
                 $this->db->updatePatient($p['id'], ['last_notif_at' => Util::now()]);
                 $this->db->logEvent('notification', $p, $text);
+                if ($winback) $this->addContactRow($p['id'], 'wallet', 'message_sent');
             } else {
                 $sum['failed']++;
                 $this->db->logEvent('notify_failed', $p, $text);

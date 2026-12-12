@@ -29,7 +29,9 @@ the admin key (`X-Admin-Key`, kept in sessionStorage) and uses the API below ins
 | Redeem stamps reward | `POST /api/patients/:id/redeem` |
 | Treatment-completion gift | `POST /api/patients/:id/complete`, `.../complete/redeem`, `.../complete/cancel` (400 on a wrong state) |
 | Check-in scan | `POST /api/checkin` `{code}` (the card code, never the install token) |
-| Send notification | `POST /api/notifications` `{patientIds:[], message}` → per patient `sent / failed / no_card / unconfigured` |
+| Visit without the card | `POST /api/patients/:id/visit` |
+| Follow-up log | `POST /api/patients/:id/contact` `{channel: call\|whatsapp, outcome: booked\|no_answer\|declined\|message_sent}`; `declined` sets do-not-contact; `POST .../contact/allow` undoes it |
+| Send notification | `POST /api/notifications` `{patientIds:[], message, winback?}` → per patient `sent / failed / no_card / unconfigured / opted_out` (`winback` logs a Wallet contact for each one actually sent) |
 | Program | `PUT /api/program` `{stampsPerVisit,rewardAt,rewardText,cooldownHours,completionRewardText,overdueDays,lostDays}` (missing keys keep their saved value) |
 | Google class (once) | `POST /api/google/setup-class` |
 

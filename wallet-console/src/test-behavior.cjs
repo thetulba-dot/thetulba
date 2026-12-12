@@ -19,6 +19,10 @@ const assert = require('assert');
   // C: visited, then an appointment yesterday with no scan => overdue
   await add('كريم متأخر', '+201000000003');
   await page.click('[data-act=sim-visit]');
+  // move that visit 3 days back, so the appointment below (yesterday) is really missed
+  await page.evaluate(() => { const k = 'wallet-console.v1', d = JSON.parse(localStorage.getItem(k)); const p = d.patients.find(x => x.name === 'كريم متأخر'); const t = Date.now() - 3 * 864e5;
+    p.lastVisitAt = t; p.lastStampAt = t; d.events.forEach(e => { if (e.patientId === p.id && e.type === 'visit') e.ts = t; }); localStorage.setItem(k, JSON.stringify(d)); });
+  await page.reload(); await page.click('.pitem:has-text("كريم")');
   const y = new Date(Date.now() - 864e5); y.setHours(11, 0, 0, 0);
   const iso = new Date(y - y.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
   await page.fill('#appt', iso); await page.dispatchEvent('#appt', 'change');

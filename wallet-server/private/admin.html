@@ -49,6 +49,16 @@ button{cursor:pointer}
 .bh span{font-size:13px;padding:4px 10px;border-radius:999px;background:var(--enamel,#f3f6f5);border:1px solid var(--line)}
 .caveat{font-size:13px;color:var(--ink-2);border-inline-start:3px solid var(--line);padding-inline-start:10px;margin:10px 0 0}
 @media (max-width:640px){.fun li{grid-template-columns:110px 1fr 56px}}
+a.btn{text-decoration:none;color:inherit;display:inline-flex;align-items:center}
+.dlist{list-style:none;margin:12px 0 0;padding:0}
+.drow{border-top:1px solid var(--line);padding:12px 0;display:grid;gap:8px}
+.drow:first-child{border-top:0}
+.drow .who b{font-size:16px}
+.drow .why{font-size:14px}
+.drow .last{font-size:13px;color:var(--ink-2)}
+.dlog{display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:var(--enamel,#f3f6f5);border-radius:10px;padding:8px 10px}
+.filters{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.filters .btn[aria-pressed=true]{background:var(--brand,#0f6b63);color:#fff}
 
 /* header */
 .top{background:var(--enamel);border-bottom:1px solid var(--line)}
@@ -208,6 +218,7 @@ textarea{resize:vertical}
     </div>
     <nav class="tabs" role="tablist" aria-label="الأقسام">
       <button class="tab" role="tab" data-tab="patients">المرضى</button>
+      <button class="tab" role="tab" data-tab="drift">مرضى بيبعدوا</button>
       <button class="tab" role="tab" data-tab="campaign">إشعار جماعي</button>
       <button class="tab" role="tab" data-tab="activity">السلوك والسجل</button>
       <button class="tab" role="tab" data-tab="settings">الإعدادات</button>
@@ -265,7 +276,7 @@ const defaultProgram = () => ({ stampsPerVisit: 1, rewardAt: 10, rewardText: 'خ
 const defaults = () => ({ settings: { clinicName: 'العيادة', baseUrl: DEFAULT_URL, program: defaultProgram() }, patients: [], events: [] });
 const str = (v, n) => String(v == null ? '' : v).slice(0, n).trim();
 const num = v => (typeof v === 'number' && isFinite(v) ? v : 0);
-const EVT = ['patient_added', 'qr_saved', 'pass_added', 'pass_removed', 'visit', 'notification', 'reward_redeemed', 'treatment_completed', 'completion_redeemed', 'completion_cancelled', 'link_opened', 'appt_set', 'appt_cleared'];
+const EVT = ['patient_added', 'qr_saved', 'pass_added', 'pass_removed', 'visit', 'notification', 'reward_redeemed', 'treatment_completed', 'completion_redeemed', 'completion_cancelled', 'link_opened', 'appt_set', 'appt_cleared', 'contact', 'contact_allowed'];
 const clampInt = (v, lo, hi, d) => { v = Math.floor(Number(v)); return isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d; };
 
 function sanitize(d) {
@@ -303,7 +314,9 @@ function sanitize(d) {
     completion: ['none', 'ready', 'redeemed'].includes(p.completion) ? p.completion : 'none', treatmentDoneAt: num(p.treatmentDoneAt) || null, completionsRedeemed: Math.max(0, Math.floor(num(p.completionsRedeemed))),
     lastStampAt: num(p.lastStampAt) || null,
     nextApptAt: num(p.nextApptAt) || null,
-    appts: (Array.isArray(p.appts) ? p.appts : []).slice(-200).filter(a => a && num(a.at)).map(a => ({ at: num(a.at), superseded: !!a.superseded }))
+    appts: (Array.isArray(p.appts) ? p.appts : []).slice(-200).filter(a => a && num(a.at)).map(a => ({ at: num(a.at), superseded: !!a.superseded })),
+    contacts: (Array.isArray(p.contacts) ? p.contacts : []).slice(-200).filter(c => c && num(c.ts) && ['call', 'whatsapp', 'wallet'].includes(c.channel) && ['booked', 'no_answer', 'declined', 'message_sent'].includes(c.outcome)).map(c => ({ ts: num(c.ts), channel: c.channel, outcome: c.outcome })),
+    noContact: !!p.noContact
   })).filter(p => p.name);
   const ids = new Set(out.patients.map(p => p.id));
   out.events = (Array.isArray(d.events) ? d.events : []).slice(-3000).map(e => ({
@@ -331,7 +344,7 @@ function save() {
 
 const SERVER = (typeof window.WALLET_API === 'string' && window.WALLET_API) ? window.WALLET_API : null;
 let db = SERVER ? defaults() : load();
-const state = { tab: 'patients', sel: null, q: '', seg: null };
+const state = { tab: 'patients', sel: null, q: '', seg: null, df: 'all', hideRecent: false, logOpen: null };
 
 /* ================= server mode (only when the PHP server injects WALLET_API) ================= */
 let adminKey = '', lastSend = null;
@@ -363,6 +376,7 @@ function fromServer(sv) {
     createdAt: num(p.createdAt), pass: ['none', 'active', 'removed'].includes(p.pass) ? p.pass : 'none',
     platform: ['ios', 'android'].includes(p.platform) ? p.platform : null,
     addedAt: num(p.addedAt) || null, removedAt: num(p.removedAt) || null, visits: num(p.visits), lastVisitAt: num(p.lastVisitAt) || null,
+    noContact: !!p.noContact,
     lastNotifAt: num(p.lastNotifAt) || null, stamps: num(p.stamps), redeemed: num(p.redeemed), completion: ['none', 'ready', 'redeemed'].includes(p.completion) ? p.completion : 'none', treatmentDoneAt: num(p.treatmentDoneAt) || null, completionsRedeemed: Math.max(0, Math.floor(num(p.completionsRedeemed))), lastStampAt: num(p.lastStampAt) || null, nextApptAt: num(p.nextApptAt) || null
   }));
   out.behavior = sv.behavior && typeof sv.behavior === 'object' ? sv.behavior : null;
@@ -408,7 +422,7 @@ function logEvent(type, p, text, sim) {
   db.events.push({ id: uid(), ts: Date.now(), type, patientId: p ? p.id : '', patientName: p ? p.name : '', text: text || '', sim: !!sim });
   if (db.events.length > 3000) db.events.splice(0, db.events.length - 3000);
 }
-const EVT_LABEL = { patient_added: 'إضافة مريض', qr_saved: 'تنزيل/طباعة QR', pass_added: 'أضاف الكارت', pass_removed: 'حذف الكارت أو قفل التحديثات', visit: 'زيارة', notification: 'إشعار', reward_redeemed: 'صرف مكافأة', notify_failed: 'فشل إرسال إشعار', install_reissued: 'رابط جديد للتنزيل', callback_unverified: 'استدعاء من Google غير موثّق', treatment_completed: 'إنهاء العلاج (هدية)', completion_redeemed: 'صرف هدية إنهاء العلاج', completion_cancelled: 'إلغاء هدية إنهاء العلاج', link_opened: 'فتح رابط التنزيل', pass_downloaded: 'نزّل الكارت', pass_fetched: 'الموبايل حدّث الكارت', appt_set: 'حجز/تغيير موعد', appt_cleared: 'إلغاء الموعد' };
+const EVT_LABEL = { patient_added: 'إضافة مريض', qr_saved: 'تنزيل/طباعة QR', pass_added: 'أضاف الكارت', pass_removed: 'حذف الكارت أو قفل التحديثات', visit: 'زيارة', notification: 'إشعار', reward_redeemed: 'صرف مكافأة', notify_failed: 'فشل إرسال إشعار', install_reissued: 'رابط جديد للتنزيل', callback_unverified: 'استدعاء من Google غير موثّق', treatment_completed: 'إنهاء العلاج (هدية)', completion_redeemed: 'صرف هدية إنهاء العلاج', completion_cancelled: 'إلغاء هدية إنهاء العلاج', link_opened: 'فتح رابط التنزيل', pass_downloaded: 'نزّل الكارت', pass_fetched: 'الموبايل حدّث الكارت', appt_set: 'حجز/تغيير موعد', appt_cleared: 'إلغاء الموعد', contact: 'تواصل', contact_allowed: 'رجوع التواصل' };
 const prog = () => db.settings.program;
 const rewardReady = p => p.stamps >= prog().rewardAt;
 
@@ -432,6 +446,7 @@ function computeBehavior(now) {
   const segments = { new: 0, regular: 0, overdue: 0, lost: 0, removed: 0 };
   const notify = { sent: 0, matured: 0, visitWithin7d: 0, iosSent: 0, iosFetched: 0, removedWithin2d: 0 };
   const ap = { past: 0, attended: 0, noScan: 0, upcoming: 0 }, per = {};
+  const drift = { missed: 0, overdue: 0, lost: 0, dueSoon: 0, noContact: 0, episodes: { total: 0, returned: 0, pending: 0, notReturned: 0 } };
   db.patients.forEach(p => {
     const ev = by[p.id] || {}, visits = ev.visit || [], notifs = ev.notification || [];
     const vdays = new Set(visits.map(ymd));
@@ -455,19 +470,37 @@ function computeBehavior(now) {
       lastNotif = { at: n, visitAfter: after };
     });
     const since = p.lastVisitAt ? Math.floor((now - p.lastVisitAt) / D) : null;
+    const missedOpen = !!(lastPast && !lastPast.attended && !(p.lastVisitAt && p.lastVisitAt > lastPast.at)); // a later visit clears it
     let seg;
     if (p.pass === 'removed') seg = 'removed';
     else if (p.visits === 0) seg = 'new';
     else if (since !== null && since >= pr.lostDays) seg = 'lost';
-    else if (((lastPast && !lastPast.attended) || (since !== null && since >= pr.overdueDays)) && upcoming === null) seg = 'overdue';
+    else if ((missedOpen || (since !== null && since >= pr.overdueDays)) && upcoming === null) seg = 'overdue';
     else seg = 'regular';
     segments[seg]++;
-    per[p.id] = { segment: seg, daysSinceVisit: since, linkOpened: opened, pastAppts: past, missedAppts: missed, lastApptMissed: lastPast ? !lastPast.attended : false,
+    // drifting away: anchored on the last visit (or registration), whatever the card status
+    const anchor = p.lastVisitAt || p.createdAt, dAnchor = Math.floor((now - anchor) / D);
+    let reason = null;
+    if (upcoming === null) reason = dAnchor >= pr.lostDays ? 'lost' : dAnchor >= pr.overdueDays ? 'overdue' : missedOpen ? 'missed' : null;
+    const dueSoon = reason === null && upcoming === null && dAnchor >= pr.overdueDays - 7;
+    if (p.noContact) { if (reason) drift.noContact++; } else { if (reason) drift[reason]++; if (dueSoon) drift.dueSoon++; }
+    const cs = (p.contacts || []).slice().sort((a, b) => a.ts - b.ts), eps = new Map();
+    cs.forEach(c => { let gap = p.createdAt; visits.forEach(v => { if (v < c.ts) gap = v; }); if (!eps.has(gap)) eps.set(gap, c.ts); });
+    eps.forEach(first => {
+      drift.episodes.total++;
+      if (visits.some(v => v > first)) drift.episodes.returned++;
+      else if (now - first < 30 * D) drift.episodes.pending++;
+      else drift.episodes.notReturned++;
+    });
+    per[p.id] = { drift: reason, daysSinceAnchor: dAnchor, dueSoon, neverVisited: !p.lastVisitAt, lastContact: cs.length ? cs[cs.length - 1] : null,
+      contactsSinceLastVisit: cs.filter(c => c.ts > anchor).length, noContact: !!p.noContact,
+      segment: seg, daysSinceVisit: since, linkOpened: opened, pastAppts: past, missedAppts: missed, lastApptMissed: missedOpen,
       upcomingAppt: upcoming, lastNotifAt: lastNotif ? lastNotif.at : null, visitAfterLastNotif: lastNotif ? lastNotif.visitAfter : null };
   });
-  return { thresholds: { overdueDays: pr.overdueDays, lostDays: pr.lostDays }, funnel, segments, notify, appointments: ap, patients: per };
+  return { thresholds: { overdueDays: pr.overdueDays, lostDays: pr.lostDays }, funnel, segments, notify, appointments: ap, drift, patients: per };
 }
 const behavior = () => (SERVER ? db.behavior : null) || computeBehavior();
+if (!SERVER) window.__walletBehavior = now => computeBehavior(now); // test hook (demo only): parity with the server
 const bhOf = p => (behavior().patients || {})[p.id] || null;
 
 function statusChip(p) {
@@ -561,7 +594,7 @@ function mountComposer(host, getTargets, opts) {
   });
   ta.addEventListener('input', refresh);
   const results = $('.results', host);
-  const STATUS_AR = { sent: 'اتبعت', failed: 'فشل', no_card: 'مفيش كارت', unconfigured: 'المنصة مش مجهّزة' };
+  const STATUS_AR = { sent: 'اتبعت', failed: 'فشل', no_card: 'مفيش كارت', unconfigured: 'المنصة مش مجهّزة', opted_out: 'طلب ما نتواصلش' };
   const showResults = () => { // last send outcome for the patients in view (survives the re-render after sending)
     results.innerHTML = '';
     if (!lastSend || Date.now() - lastSend.ts > 600000) return;
@@ -574,7 +607,7 @@ function mountComposer(host, getTargets, opts) {
     if (SERVER) {
       if (!confirm('هيتبعت إشعار حقيقي لعدد ' + targets.length + ' مريض. متأكد؟')) return;
       send.disabled = true; results.innerHTML = '';
-      const r = await act(() => api('POST', '/notifications', { patientIds: targets.map(p => p.id), message: msg }));
+      const r = await act(() => api('POST', '/notifications', { patientIds: targets.map(p => p.id), message: msg, winback: !!opts.winback }));
       if (r) {
         const sm = r.summary || {};
         toast('اتبعت: ' + (sm.sent || 0) + ' — فشل: ' + (sm.failed || 0) + ' — بدون كارت: ' + (sm.no_card || 0) + ' — المنصة مش مجهّزة: ' + (sm.unconfigured || 0));
@@ -584,7 +617,12 @@ function mountComposer(host, getTargets, opts) {
       refresh(); return;
     }
     const now = Date.now();
-    targets.forEach(p => { p.lastNotifAt = now; logEvent('notification', p, fill(msg, firstName(p.name)), true); });
+    const skipped = targets.filter(p => p.noContact).length;
+    targets.filter(p => !p.noContact).forEach(p => {
+      p.lastNotifAt = now; logEvent('notification', p, fill(msg, firstName(p.name)), true);
+      if (opts.winback) p.contacts.push({ ts: now, channel: 'wallet', outcome: 'message_sent' });
+    });
+    if (skipped) toast(skipped + ' مريض طلبوا ما نتواصلش معاهم — اتشالوا من الإرسال');
     save(); ta.value = ''; refresh();
     toast('اتسجّل إشعار تجريبي لعدد ' + targets.length + ' — ما اتبعتش لأي موبايل');
     opts.after && opts.after();
@@ -600,7 +638,7 @@ function renderTabs() {
   $$('.tab').forEach(b => { const on = b.dataset.tab === state.tab; b.setAttribute('aria-selected', on); b.tabIndex = on ? 0 : -1; });
   $('#clinicName').textContent = db.settings.clinicName;
 }
-function go(tab) { state.tab = tab; renderTabs(); ({ patients: viewPatients, campaign: viewCampaign, activity: viewActivity, settings: viewSettings })[tab](); window.scrollTo(0, 0); }
+function go(tab) { state.tab = tab; renderTabs(); ({ patients: viewPatients, drift: viewDrift, campaign: viewCampaign, activity: viewActivity, settings: viewSettings })[tab](); window.scrollTo(0, 0); }
 
 /* ---- patients ---- */
 function viewPatients() {
@@ -637,7 +675,7 @@ function viewPatients() {
       await act(pull); form.reset(); state.sel = r.patient.id; state.q = ''; $('#q').value = '';
       renderList(); renderDetail(); $('.patients').dataset.mode = 'detail'; toast('اتضاف المريض. الـ QR جاهز.'); return;
     }
-    const p = { id: uid(), name, phone, token: newToken(), cardCode: newToken(), createdAt: Date.now(), pass: 'none', platform: null, addedAt: null, removedAt: null, visits: 0, lastVisitAt: null, lastNotifAt: null, stamps: 0, redeemed: 0, completion: 'none', treatmentDoneAt: null, completionsRedeemed: 0, lastStampAt: null, nextApptAt: null, appts: [] };
+    const p = { id: uid(), name, phone, token: newToken(), cardCode: newToken(), createdAt: Date.now(), pass: 'none', platform: null, addedAt: null, removedAt: null, visits: 0, lastVisitAt: null, lastNotifAt: null, stamps: 0, redeemed: 0, completion: 'none', treatmentDoneAt: null, completionsRedeemed: 0, lastStampAt: null, nextApptAt: null, appts: [], contacts: [], noContact: false };
     db.patients.unshift(p); logEvent('patient_added', p, '', false); save();
     form.reset(); state.sel = p.id; state.q = ''; $('#q').value = '';
     renderList(); renderDetail(); $('.patients').dataset.mode = 'detail';
@@ -721,6 +759,7 @@ function renderDetail() {
       <div class="progress" role="img" aria-label="${p.stamps} من ${prog().rewardAt} ختم"><div style="width:${Math.min(100, p.stamps / prog().rewardAt * 100)}%"></div></div>
       <p class="small muted" style="margin:6px 0 10px">${p.stamps} من ${prog().rewardAt} ختم — المكافأة: ${esc(prog().rewardText)}. صُرف ${p.redeemed} مرة.</p>
       <div class="row">
+        <button class="btn sm" data-act="visit">سجّل زيارة (من غير الكارت)</button>
         <button class="btn primary sm" data-act="redeem" ${rewardReady(p) ? '' : 'disabled'}>صرف المكافأة</button>
         <label class="small" style="margin-inline-start:auto">الموعد القادم <input type="datetime-local" id="appt" value="${p.nextApptAt ? toLocalInput(p.nextApptAt) : ''}" style="width:auto;padding:5px 8px"></label>
       </div>
@@ -847,6 +886,10 @@ view.addEventListener('click', async e => {
   }
   else if (act === 'sim-open') { logEvent('link_opened', p, '', true); save(); renderDetail(); }
   else if (act === 'sim-visit') { registerVisit(p, true); renderList(); renderDetail(); }
+  else if (act === 'visit') {
+    const st = await recordVisitById(p.id); if (st === null) return;
+    toast(st ? 'اتسجّلت زيارة ' + p.name + ' وأخد ختم' : 'اتسجّلت زيارة ' + p.name + ' بدون ختم (اتختم من وقت قريب)'); renderList(); renderDetail();
+  }
   else if (act === 'gift-grant' || act === 'gift-redeem' || act === 'gift-cancel') {
     const Q = { 'gift-grant': ['سجّل إن ' + p.name + ' خلّص العلاج؟ هتظهر له هدية على الكارت.', '/complete', 'اتسجّلت الهدية. الكارت هيتحدّث (من غير إشعار على شاشة القفل).'],
       'gift-redeem': ['صرف هدية إنهاء العلاج لـ ' + p.name + '؟', '/complete/redeem', 'اتصرفت الهدية: ' + prog().completionRewardText],
@@ -866,6 +909,124 @@ view.addEventListener('click', async e => {
     if (await actFn(() => api('POST', '/patients/' + encodeURIComponent(p.id) + '/redeem'))) { await actFn(pull); toast('اتصرفت المكافأة: ' + prog().rewardText); renderList(); renderDetail(); }
   }
   else if (act === 'redeem') { if (redeemReward(p)) { toast('اتصرفت المكافأة: ' + prog().rewardText); renderList(); renderDetail(); } }
+});
+
+/* ---- drifting patients ---- */
+const DRIFT = { missed: 'فاته موعد ومرجعش', overdue: 'متأخر', lost: 'منقطع' };
+const CH_AR = { call: 'اتصال', whatsapp: 'واتساب', wallet: 'رسالة على الكارت' };
+const OC_AR = { booked: 'حجز موعد', no_answer: 'ما ردش', declined: 'طلب ما نتواصلش', message_sent: 'اتبعتت رسالة' };
+function waLink(p) {
+  let d = toLatinDigits(p.phone).replace(/\D/g, '');
+  if (/^0\d{10}$/.test(d)) d = '2' + d;          // Egyptian 01xxxxxxxxx -> 201xxxxxxxxx
+  const text = 'أهلًا ' + firstName(p.name) + '، وحشتنا في ' + db.settings.clinicName + '. تحب نحجزلك موعد؟';
+  return 'https://wa.me/' + d + '?text=' + encodeURIComponent(text);
+}
+async function recordVisitById(id) {
+  const p = byId(id); if (!p) return null;
+  if (SERVER) { const r = await act(() => api('POST', '/patients/' + encodeURIComponent(id) + '/visit')); if (!r) return null; await act(pull); return r.stamped; }
+  return registerVisit(p, false);
+}
+async function logContact(id, channel, outcome) {
+  const p = byId(id); if (!p) return false;
+  if (SERVER) { const r = await act(() => api('POST', '/patients/' + encodeURIComponent(id) + '/contact', { channel, outcome })); if (!r) return false; await act(pull); return true; }
+  if (p.noContact) return false;
+  p.contacts.push({ ts: Date.now(), channel, outcome }); if (outcome === 'declined') p.noContact = true;
+  logEvent('contact', p, CH_AR[channel] + ' — ' + OC_AR[outcome], false); save(); return true;
+}
+async function allowContact(id) {
+  const p = byId(id); if (!p) return false;
+  if (SERVER) { if (!(await act(() => api('POST', '/patients/' + encodeURIComponent(id) + '/contact/allow')))) return false; await act(pull); return true; }
+  p.noContact = false; logEvent('contact_allowed', p, '', false); save(); return true;
+}
+function driftRows() {
+  const B = behavior(), D7 = 7 * 864e5, now = Date.now();
+  return db.patients.map(p => ({ p, b: B.patients[p.id] })).filter(({ b }) => b && (
+    state.df === 'optout' ? (b.noContact && b.drift) :
+    !b.noContact && (state.df === 'soon' ? b.dueSoon : state.df === 'all' ? !!b.drift : b.drift === state.df)))
+    .filter(({ b }) => !state.hideRecent || !b.lastContact || now - b.lastContact.ts > D7)
+    .sort((x, y) => y.b.daysSinceAnchor - x.b.daysSinceAnchor);
+}
+function viewDrift() {
+  const B = behavior(), d = B.drift, E = d.episodes;
+  const fb = (k, label, n) => `<button class="btn sm" data-df="${k}" aria-pressed="${state.df === k}">${label} (${n})</button>`;
+  view.innerHTML = `
+    <h2>مرضى بيبعدوا</h2>
+    <div class="strip">
+      <div><b>${d.missed}</b><span>فاتهم موعد ومرجعوش</span></div>
+      <div><b>${d.overdue}</b><span>متأخرين (${B.thresholds.overdueDays}+ يوم)</span></div>
+      <div><b>${d.lost}</b><span>منقطعين (${B.thresholds.lostDays}+ يوم)</span></div>
+      <div><b>${d.dueSoon}</b><span>قربوا يتأخروا</span></div>
+      <div><b>${d.noContact}</b><span>طلبوا ما نتواصلش</span></div>
+    </div>
+    <div class="panel">
+      <h3>نتيجة المتابعة</h3>
+      <p>فترات غياب اتابعناها: ${E.total} (كل فترة غياب بتتحسب مرة واحدة مهما اتصلنا). رجع ${E.returned}، ولسه بدري نحكم على ${E.pending} (أقل من 30 يوم)، وما رجعش ${E.notReturned}.</p>
+      <p class="caveat">ده ارتباط مش سبب: ممكن المريض كان هيرجع من غير متابعة. والقائمة دي مظبوطة على قد ما الاستقبال بيسجّل كل زيارة (بالكارت أو بزرار "سجّل زيارة").</p>
+    </div>
+    <div class="panel">
+      <div class="filters">
+        ${fb('all', 'الكل', d.missed + d.overdue + d.lost)}${fb('missed', 'فاتهم موعد', d.missed)}${fb('overdue', 'متأخرين', d.overdue)}${fb('lost', 'منقطعين', d.lost)}${fb('soon', 'قربوا يتأخروا', d.dueSoon)}${fb('optout', 'طلبوا ما نتواصلش', d.noContact)}
+        <label class="small" style="margin-inline-start:auto"><input type="checkbox" id="hideRecent" ${state.hideRecent ? 'checked' : ''}> خبّي اللي اتواصلنا معاهم آخر 7 أيام</label>
+      </div>
+      <ul class="dlist" id="dlist"></ul>
+      <div id="driftBulk"></div>
+    </div>`;
+  renderDriftList();
+  $('#hideRecent').addEventListener('change', e => { state.hideRecent = e.target.checked; renderDriftList(); });
+}
+function renderDriftList() {
+  const rows = driftRows(), host = $('#dlist'); if (!host) return;
+  const ago = ts => { const n = Math.floor((Date.now() - ts) / 864e5); return n === 0 ? 'النهارده' : 'من ' + n + ' يوم'; };
+  host.innerHTML = rows.length ? rows.map(({ p, b }) => {
+    const why = b.drift ? DRIFT[b.drift] : 'قرب يتأخر';
+    const since = b.neverVisited ? 'اتسجّل ' + ago(p.createdAt) + ' ومفيش زيارة متسجّلة' : 'آخر زيارة ' + ago(p.lastVisitAt);
+    const last = b.lastContact ? 'آخر تواصل: ' + CH_AR[b.lastContact.channel] + ' ' + ago(b.lastContact.ts) + ' — ' + OC_AR[b.lastContact.outcome] + (b.contactsSinceLastVisit > 1 ? ' (' + b.contactsSinceLastVisit + ' مرات من آخر زيارة)' : '') : 'ما اتواصلناش معاه من آخر زيارة';
+    const card = p.pass === 'active' ? 'عليه كارت' : 'مفيش كارت';
+    const actions = b.noContact
+      ? `<button class="btn sm" data-dact="allow" data-id="${esc(p.id)}">رجّع التواصل (المريض وافق)</button>`
+      : `<a class="btn sm" href="${esc(waLink(p))}" target="_blank" rel="noopener noreferrer" data-wa="${esc(p.id)}">واتساب</a>
+         <button class="btn sm" data-dact="log" data-id="${esc(p.id)}">سجّل تواصل</button>`;
+    return `<li class="drow">
+      <div class="who"><b>${esc(p.name)}</b> <small dir="ltr">${esc(p.phone)}</small></div>
+      <div class="why"><b>${esc(why)}</b> — ${esc(since)} — ${card}</div>
+      <div class="last">${esc(last)}</div>
+      <div class="row">${actions}
+        <button class="btn sm" data-dact="visit" data-id="${esc(p.id)}">سجّل زيارة</button>
+        <button class="btn sm" data-open="${esc(p.id)}">ملف المريض</button></div>
+      ${state.logOpen === p.id ? `<div class="dlog" role="group" aria-label="نتيجة التواصل">
+        <label class="small"><input type="radio" name="ch" value="call" checked> اتصال</label>
+        <label class="small"><input type="radio" name="ch" value="whatsapp"> واتساب</label>
+        <button class="btn sm primary" data-oc="booked" data-id="${esc(p.id)}">حجز موعد</button>
+        <button class="btn sm" data-oc="no_answer" data-id="${esc(p.id)}">ما ردش</button>
+        <button class="btn sm" data-oc="message_sent" data-id="${esc(p.id)}">اتبعتت رسالة</button>
+        <button class="btn sm danger" data-oc="declined" data-id="${esc(p.id)}">طلب ما نتواصلش</button></div>` : ''}
+    </li>`; }).join('') : '<li class="muted" style="padding:12px 0">مفيش مرضى هنا. ده كويس.</li>';
+  const withCard = () => driftRows().map(r => r.p).filter(p => p.pass === 'active' && !p.noContact);
+  const bulk = $('#driftBulk');
+  if (rows.length && state.df !== 'optout') {
+    bulk.innerHTML = `<h3 style="margin-top:16px">رسالة على الكارت للقائمة دي</h3><p class="small muted">بتوصل بس للي عليهم كارت: ${withCard().length} من ${rows.length}. الباقي تواصل معاهم بالتليفون أو واتساب.</p><div id="driftComposer"></div>`;
+    mountComposer($('#driftComposer'), withCard, { winback: true, after: () => viewDrift() });
+  } else bulk.innerHTML = '';
+}
+view.addEventListener('click', async e => {
+  const f = e.target.closest('[data-df]');
+  if (f) { state.df = f.dataset.df; state.logOpen = null; $$('[data-df]').forEach(b => b.setAttribute('aria-pressed', b.dataset.df === state.df)); renderDriftList(); return; }
+  const w = e.target.closest('[data-wa]');
+  if (w) { state.logOpen = w.dataset.wa; renderDriftList(); const r = $('.dlog input[value=whatsapp]'); if (r) r.checked = true; return; } // link opens WhatsApp; staff then confirm what happened
+  const a = e.target.closest('[data-dact]');
+  if (a) {
+    const id = a.dataset.id, p = byId(id); if (!p) return;
+    if (a.dataset.dact === 'log') { state.logOpen = state.logOpen === id ? null : id; renderDriftList(); }
+    else if (a.dataset.dact === 'visit') { const st = await recordVisitById(id); if (st !== null) { toast('اتسجّلت زيارة ' + p.name); viewDrift(); } }
+    else if (a.dataset.dact === 'allow') { if (confirm('المريض وافق نتواصل معاه تاني؟') && await allowContact(id)) { toast('رجع التواصل مع ' + p.name); viewDrift(); } }
+    return;
+  }
+  const o = e.target.closest('[data-oc]');
+  if (o) {
+    const id = o.dataset.id, ch = ($('.dlog input[name=ch]:checked') || {}).value || 'call';
+    if (o.dataset.oc === 'declined' && !confirm('مش هنتواصل مع المريض ده تاني (ولا رسايل على الكارت) لحد ما ترجّعه. متأكد؟')) return;
+    if (await logContact(id, ch, o.dataset.oc)) { state.logOpen = null; toast('اتسجّل: ' + CH_AR[ch] + ' — ' + OC_AR[o.dataset.oc]); viewDrift(); }
+  }
 });
 
 /* ---- campaign ---- */

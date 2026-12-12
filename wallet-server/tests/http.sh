@@ -114,6 +114,17 @@ t "iPhone fetching the updated card is logged" "$(echo $EVS | cut -d' ' -f3)" 1
 BH=$(curl -s -H "$K" $BASE/api/state | jq_ "d['behavior']['patients']['$ID']['linkOpened'], d['behavior']['funnel']['registered'] >= 1")
 t "behaviour block in state" "$BH" "True True"
 
+echo "== drifting patients: visit by id, contact log, do-not-contact"
+t "visit by id => 200" "$(code -X POST -H "$K" $BASE/api/patients/$ID/visit)" 200
+t "visit by unknown id => 404" "$(code -X POST -H "$K" $BASE/api/patients/nope0000/visit)" 404
+t "contact bad outcome => 400" "$(code -X POST -H "$K" -H 'Content-Type: application/json' -d '{"channel":"call","outcome":"x"}' $BASE/api/patients/$ID/contact)" 400
+t "contact => 200" "$(code -X POST -H "$K" -H 'Content-Type: application/json' -d '{"channel":"whatsapp","outcome":"no_answer"}' $BASE/api/patients/$ID/contact)" 200
+t "contact needs admin key" "$(code -X POST -H 'Content-Type: application/json' -d '{"channel":"call","outcome":"booked"}' $BASE/api/patients/$ID/contact)" 401
+t "decline => 200" "$(code -X POST -H "$K" -H 'Content-Type: application/json' -d '{"channel":"call","outcome":"declined"}' $BASE/api/patients/$ID/contact)" 200
+t "state shows noContact" "$(curl -s -H "$K" $BASE/api/state | jq_ "[p['noContact'] for p in d['patients'] if p['id']=='$ID'][0], d['behavior']['patients']['$ID']['lastContact']['outcome']")" "True declined"
+t "notify an opted-out patient => opted_out, not sent" "$(curl -s -H "$K" -H 'Content-Type: application/json' -d "{\"patientIds\":[\"$ID\"],\"message\":\"x\"}" $BASE/api/notifications | jq_ "d['results'][0]['status'], d['summary']['sent']")" "opted_out 0"
+t "allow contact again => 200" "$(code -X POST -H "$K" $BASE/api/patients/$ID/contact/allow)" 200
+
 echo "== notification is honest when Apple cannot be reached"
 N=$(curl -s -H "$K" -H 'Content-Type: application/json' -d "{\"patientIds\":[\"$ID\"],\"message\":\"تذكير {الاسم}\"}" $BASE/api/notifications)
 t "no network => status failed (never 'sent')" "$(echo "$N" | jq_ "d['results'][0]['status']")" failed

@@ -1,0 +1,15 @@
+{
+  "program": {"stampsPerVisit": 1, "rewardAt": 10, "rewardText": "x", "cooldownHours": 12, "completionRewardText": "y", "overdueDays": 45, "lostDays": 120},
+  "patients": [
+    {"name": "منتظم", "created": 100, "visits": [3, 40, 70], "pass": "active", "platform": "ios", "linkOpened": true, "notifs": [10], "appts": [{"at": -3, "superseded": false}]},
+    {"name": "جديد", "created": 2, "visits": []},
+    {"name": "ما جاش", "created": 90, "visits": [], "contacts": [{"ago": 1, "channel": "call", "outcome": "no_answer"}, {"ago": 0.5, "channel": "whatsapp", "outcome": "message_sent"}]},
+    {"name": "متأخر", "created": 200, "visits": [50, 90], "pass": "active", "platform": "android", "notifs": [20], "contacts": [{"ago": 40, "channel": "call", "outcome": "no_answer"}]},
+    {"name": "منقطع", "created": 400, "visits": [150, 300], "pass": "removed", "platform": "ios", "notifs": [151], "removed": 150.5},
+    {"name": "فاته", "created": 60, "visits": [20], "appts": [{"at": -10, "superseded": false}, {"at": -12, "superseded": true}]},
+    {"name": "فاته ورجع", "created": 60, "visits": [30, 5], "appts": [{"at": -10, "superseded": false}], "contacts": [{"ago": 8, "channel": "whatsapp", "outcome": "booked"}]},
+    {"name": "عنده موعد", "created": 300, "visits": [80], "appts": [{"at": 4, "superseded": false}]},
+    {"name": "قرب", "created": 300, "visits": [40]},
+    {"name": "رافض", "created": 300, "visits": [100], "noContact": true, "contacts": [{"ago": 50, "channel": "call", "outcome": "declined"}]}
+  ]
+}
