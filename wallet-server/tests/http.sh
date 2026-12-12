@@ -162,6 +162,19 @@ G=$(curl -s -w '|%{http_code}' http://127.0.0.1:8098/health)
 tc "refuses to boot when private is inside the web root (503)" "$G" "|503"
 tc "... with a clear Arabic message" "$G" "مجلد private"
 
+echo "== Google setup from the admin page"
+GS=$(curl -s -H "$K" $BASE/api/google/setup)
+tc "google setup status" "$GS" '"issuerId":"3388000000012345678"'
+tc "service account recognised" "$GS" '"serviceAccount":true'
+tn "private key never returned" "$GS" "PRIVATE KEY"
+t "bad issuer => 400" "$(code -H "$K" -H 'Content-Type: application/json' -d '{"issuerId":"abc"}' $BASE/api/google/setup)" 400
+t "not a service account file => 400" "$(code -H "$K" -H 'Content-Type: application/json' -d "{\"data\":\"$(echo -n '{"type":"x"}' | base64 -w0)\"}" $BASE/api/google/setup)" 400
+t "upload valid service account => 200" "$(code -H "$K" -H 'Content-Type: application/json' -d "{\"data\":\"$(base64 -w0 "$CERTS/google-service-account.json")\"}" $BASE/api/google/setup)" 200
+t "save issuer (Arabic digits ok) => 200" "$(code -H "$K" -H 'Content-Type: application/json' -d '{"issuerId":"٣٣٨٨٠٠٠٠٠٠٠٩٩٩٩٩٩٩٩"}' $BASE/api/google/setup)" 200
+tc "issuer from admin page overrides config.php" "$(curl -s -H "$K" $BASE/api/google/setup)" '"issuerId":"3388000000099999999"'
+t "google settings file is 0600" "$(stat -c %a "$SB/private/storage/google.php")" 600
+t "google setup needs admin key" "$(code $BASE/api/google/setup)" 401
+
 echo "== /setup page: keys without editing config.php"
 t "setup closed without setup-open file => 403" "$(code $BASE/setup)" 403
 t "setup POST closed => 403" "$(code -X POST $BASE/setup)" 403

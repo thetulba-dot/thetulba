@@ -131,8 +131,8 @@ openssl x509 -inform der -in AppleWWDRCAG4.cer -out wwdr.pem
 
 1. سجّل في **Google Pay & Wallet Console** وخد `issuer_id`.
 2. في Google Cloud: اعمل Service Account، فعّل Google Wallet API، ونزّل مفتاح JSON. ضيف الـ service account كمستخدم في الـ Wallet Console.
-3. ارفع ملف JSON في `wallet-private/certs/` وحط `issuer_id` و`google.enabled => true`.
-4. من صفحة الإدارة → الإعدادات → **تجهيز كارت Google** (مرة واحدة) — بينشئ قالب الكارت.
+3. من صفحة الإدارة → الإعدادات → **Google Wallet**: حط الـ Issuer ID واضغط حفظ، وارفع ملف JSON. ده بيغني عن تعديل `config.php` (القيم بتتحفظ في `storage/google.php` و`certs/google-service-account.json` وبتغلب اللي في الملف). المفتاح ما بيرجعش للمتصفح تاني.
+4. لما التلات بنود يبقوا أخضر، اضغط **جهّز كارت Google** (مرة واحدة)، وده بينشئ قالب الكارت.
 5. الحساب بيبدأ في وضع تجريبي: الكروت بتشتغل لحسابات الاختبار بس لحد ما تطلب نشر الإذن من الـ Console. راجع وثائق Google الحالية للخطوة دي.
 
 ملاحظة: Google عندها حدود خاصة بيها على عدد الرسائل اللي بتظهر كإشعار، فمش مضمون إن كل رسالة هتطلع إشعارًا. ولو في بيانات جاية من Google (callbacks) السيرفر بيتجاهلها ما لم يتحقق من توقيعها.
@@ -158,7 +158,7 @@ openssl x509 -inform der -in AppleWWDRCAG4.cer -out wwdr.pem
 ```
 tests/make-test-certs.sh <dir>        # شهادات وهمية للاختبار فقط
 php tests/run.php <dir>               # 156 فحص: التوقيع، شهادة Apple من صفحة الإدارة، Apple/Google، الولاء، الهدية، السلوك، المرضى اللي بيبعدوا، الأمان
-bash tests/http.sh <dir>              # 95 فحص على سيرفر PHP حقيقي
+bash tests/http.sh <dir>              # 105 فحص على سيرفر PHP حقيقي
 bash tests/console-e2e.sh <dir>       # 50 فحص للوحة الإدارة في المتصفح
 node tests/parity.cjs                 # نفس البيانات بتطلع نفس الأرقام في السيرفر واللوحة التجريبية
 bash tests/apple-setup-e2e.sh <dir>   # 10 فحص: شهادة Apple من صفحة الإدارة في المتصفح

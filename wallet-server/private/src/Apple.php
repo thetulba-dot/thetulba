@@ -123,7 +123,7 @@ final class Apple
             'wwdr' => Config::path((string)(Config::get('apple.wwdr_path') ?: 'certs/wwdr.pem')),
         ];
     }
-    private static function writeAtomic(string $path, string $data): bool
+    public static function writeAtomic(string $path, string $data): bool
     {
         $dir = dirname($path);
         if (!is_dir($dir) && !@mkdir($dir, 0700, true)) return false;

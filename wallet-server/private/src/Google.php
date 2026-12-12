@@ -17,6 +17,50 @@ final class Google
         }
         return $j;
     }
+    /** What the admin page shows for Google setup. Never returns the private key. */
+    public static function setupStatus(): array
+    {
+        $path = Config::path((string)(Config::get('google.service_account_json') ?: 'certs/google-service-account.json'));
+        $email = ''; $saOk = false;
+        if (is_file($path)) {
+            $j = json_decode((string)@file_get_contents($path), true);
+            if (is_array($j) && !empty($j['client_email']) && !empty($j['private_key']) && @openssl_pkey_get_private((string)$j['private_key'])) {
+                $saOk = true; $email = (string)$j['client_email'];
+            }
+        }
+        return [
+            'issuerId' => (string)Config::get('google.issuer_id', ''),
+            'serviceAccount' => $saOk, 'serviceAccountEmail' => $email,
+            'certsWritable' => is_dir(dirname($path)) && is_writable(dirname($path)),
+            'ready' => Config::googleEnabled(), 'problems' => Config::googleEnabled() ? [] : Config::googleProblems(),
+        ];
+    }
+
+    /** Save Issuer ID and/or the service-account JSON key from the admin page. */
+    public static function saveSetup(?string $issuerId, ?string $jsonBytes): array
+    {
+        if ($issuerId === null && $jsonBytes === null) return ['ok' => false, 'error' => 'مفيش حاجة تتحفظ'];
+        if ($jsonBytes !== null) {
+            if (strlen($jsonBytes) > 20000) return ['ok' => false, 'error' => 'الملف كبير جدًا على إنه مفتاح Service Account.'];
+            $j = json_decode($jsonBytes, true);
+            if (!is_array($j) || ($j['type'] ?? '') !== 'service_account' || empty($j['client_email']) || empty($j['private_key'])) {
+                return ['ok' => false, 'error' => 'ده مش ملف مفتاح Service Account. نزّل مفتاح JSON من Google Cloud (Service accounts ← Keys ← Add key ← JSON).'];
+            }
+            if (!@openssl_pkey_get_private((string)$j['private_key'])) return ['ok' => false, 'error' => 'المفتاح اللي جوه الملف مش سليم.'];
+            $path = Config::path((string)(Config::get('google.service_account_json') ?: 'certs/google-service-account.json'));
+            if (!Apple::writeAtomic($path, $jsonBytes)) return ['ok' => false, 'error' => 'مقدرتش أحفظ الملف. فولدر certs مش قابل للكتابة.'];
+            @unlink(Config::$privateDir . '/storage/google-token.json');
+        }
+        if ($issuerId !== null) {
+            $issuerId = Util::latinDigits(trim($issuerId));
+            if (!preg_match('/^\d{10,25}$/', $issuerId)) return ['ok' => false, 'error' => 'الـ Issuer ID أرقام بس (حوالي 19 رقم).'];
+            $php = "<?php\n// Saved from the admin page. Overrides google.issuer_id/enabled in config.php.\nreturn " . var_export(['issuer_id' => $issuerId], true) . ";\n";
+            if (!Apple::writeAtomic(Config::googleFile(), $php)) return ['ok' => false, 'error' => 'مقدرتش أحفظ الـ Issuer ID. فولدر storage مش قابل للكتابة.'];
+            if (function_exists('opcache_invalidate')) @opcache_invalidate(Config::googleFile(), true);
+        }
+        return ['ok' => true];
+    }
+
     public static function issuer(): string { return (string)Config::get('google.issuer_id'); }
     public static function classId(): string { return self::issuer() . '.' . Config::get('google.class_suffix', 'patient_card_v1'); }
     public static function objectId(array $p): string { return self::issuer() . '.' . $p['serial']; }

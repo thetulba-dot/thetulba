@@ -1222,9 +1222,9 @@ function viewSettingsServer() {
       <h2>حالة التجهيز</h2>
       <p class="small muted">كل بند لازم يبقى أخضر قبل ما الكروت والإشعارات تشتغل. الإعدادات نفسها في ملف config.php على السيرفر.</p>
       <ul class="status-list">${st.map(x => `<li class="${x.ok ? 'ok' : ''}"><span class="dot" aria-hidden="true"></span><span><b>${esc(x.label)}</b> ${x.ok ? '— تمام' : '— ناقص'}${x.hint ? '<small>' + esc(x.hint) + '</small>' : ''}</span></li>`).join('')}</ul>
-      ${platforms.google ? '<div class="row" style="margin-top:12px"><button class="btn" id="g-class">تجهيز كارت Google (مرة واحدة)</button><span class="small muted" id="g-res"></span></div>' : ''}
     </div>
     <div class="panel" id="applePanel"><h2>شهادة Apple (من غير Mac)</h2><p class="small muted">بيحمّل…</p></div>
+    <div class="panel" id="googlePanel"><h2>Google Wallet (Android)</h2><p class="small muted">بيحمّل…</p></div>
     <div class="panel">
       <h2>بيانات العيادة</h2>
       <p class="small">الاسم: <b>${esc(db.settings.clinicName)}</b></p>
@@ -1257,13 +1257,8 @@ function viewSettingsServer() {
     const body = { stampsPerVisit: $('#p-per').value, rewardAt: $('#p-at').value, cooldownHours: $('#p-cool').value, rewardText: $('#p-text').value, completionRewardText: $('#p-gift').value, overdueDays: $('#p-over').value, lostDays: $('#p-lost').value };
     if (await act(() => api('PUT', '/program', body))) { await act(pull); viewSettings(); toast('اتحفظ برنامج الولاء.'); }
   });
-  const g = $('#g-class');
-  if (g) g.addEventListener('click', async () => {
-    g.disabled = true;
-    try { const r = await act(() => api('POST', '/google/setup-class')); $('#g-res').textContent = r ? 'اتجهّز (HTTP ' + r.status + ')' : ''; }
-    finally { g.disabled = false; }
-  });
   loadAppleSetup();
+  loadGoogleSetup();
   $('#logout').addEventListener('click', () => { adminKey = ''; try { sessionStorage.removeItem('wallet-admin-key'); } catch (e) { /* ignore */ } db = defaults(); showLogin(''); });
 }
 
@@ -1312,6 +1307,56 @@ function renderAppleSetup(st) {
   };
   $('#a-pass').addEventListener('change', upload('pass'));
   $('#a-wwdr').addEventListener('change', upload('wwdr'));
+}
+
+/* Google Wallet: Issuer ID + service-account key uploaded from the phone; the key never comes back out. */
+async function loadGoogleSetup() {
+  const r = await act(() => api('GET', '/google/setup'));
+  if (r) renderGoogleSetup(r.setup);
+}
+function renderGoogleSetup(st) {
+  const host = $('#googlePanel'); if (!host) return;
+  const li = (ok, text, extra) => `<li class="${ok ? 'ok' : ''}"><span class="dot" aria-hidden="true"></span><span><b>${text}</b> ${ok ? '— تمام' : '— لسه'}${extra ? '<small>' + extra + '</small>' : ''}</span></li>`;
+  host.innerHTML = `<h2>Google Wallet (Android)</h2>
+    <p class="small muted">المفتاح بيترفع مرة واحدة وبيتحفظ على السيرفر، ومش بيظهر هنا تاني.</p>
+    ${st.certsWritable ? '' : '<div class="notice">فولدر certs على الاستضافة مش قابل للكتابة.</div>'}
+    <ol class="small" style="padding-inline-start:20px;line-height:2">
+      <li>من <b dir="ltr">pay.google.com/business/console</b> انسخ الـ <b>Issuer ID</b> وحطه هنا:
+        <div class="row" style="margin-top:6px"><input type="text" id="g-issuer" inputmode="numeric" dir="ltr" placeholder="3388000000012345678" value="${esc(st.issuerId)}" style="flex:1;min-width:180px"><button class="btn sm" id="g-issuer-save">حفظ</button></div></li>
+      <li>من Google Cloud: Service account ← Keys ← Add key ← JSON، و<label class="btn sm" style="margin:0">ارفع ملف JSON<input type="file" id="g-sa" accept=".json,application/json" class="sr"></label></li>
+      <li>في Wallet Console ← <b>Users</b> ← ضيف إيميل الـ Service account بصلاحية <b>Developer</b>.${st.serviceAccountEmail ? `<div dir="ltr" class="small" style="text-align:start;word-break:break-all;margin-top:4px"><b>${esc(st.serviceAccountEmail)}</b></div>` : ''}</li>
+      <li>${st.ready ? '<button class="btn sm primary" id="g-class">جهّز كارت Google</button> <span class="small muted" id="g-res"></span>' : '<span class="muted">زرار "جهّز كارت Google" هيظهر لما اللي فوق يخلص.</span>'}</li>
+    </ol>
+    <ul class="status-list">
+      ${li(!!st.issuerId, 'Issuer ID')}
+      ${li(st.serviceAccount, 'مفتاح الـ Service account')}
+      ${li(st.ready, 'Google Wallet جاهز', st.ready ? '' : esc((st.problems || []).join(' ')))}
+    </ul>
+    <p class="err" id="g-err" hidden></p>`;
+  const err = m => { const e = $('#g-err'); e.hidden = !m; e.textContent = m || ''; };
+  const save = async (body, msg) => {
+    try { await api('POST', '/google/setup', body); err(''); toast(msg); await act(pull); viewSettings(); }
+    catch (x) { if (x instanceof AuthError) act(() => { throw x; }); else err(x.message); }
+  };
+  $('#g-issuer-save').addEventListener('click', () => save({ issuerId: $('#g-issuer').value }, 'اتحفظ الـ Issuer ID.'));
+  $('#g-sa').addEventListener('change', async e => {
+    const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+    if (f.size > 20000) { err('الملف كبير جدًا على إنه مفتاح.'); return; }
+    const buf = new Uint8Array(await f.arrayBuffer());
+    let bin = ''; for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
+    save({ data: btoa(bin) }, 'اترفع مفتاح الـ Service account.');
+  });
+  const g = $('#g-class');
+  if (g) g.addEventListener('click', async () => {
+    g.disabled = true;
+    try {
+      const r = await api('POST', '/google/setup-class');
+      $('#g-res').textContent = 'اتجهّز. Google قبل الإعداد.'; err('');
+    } catch (x) {
+      if (x instanceof AuthError) act(() => { throw x; });
+      else err('Google رفض: ' + x.message + '. اتأكد إن إيميل الـ Service account متضاف في Users بصلاحية Developer، واستنى كام دقيقة وجرّب تاني.');
+    } finally { g.disabled = false; }
+  });
 }
 
 /* ================= boot ================= */

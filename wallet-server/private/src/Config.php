@@ -31,8 +31,21 @@ final class Config
                 if (isset($extra[$k]) && is_string($extra[$k]) && strlen($extra[$k]) >= 24) $cfg[$k] = $extra[$k];
             }
         }
+        // Google settings saved from the admin page (no file editing needed).
+        $gf = self::googleFile();
+        if (is_file($gf)) {
+            $g = require $gf;
+            if (is_array($g) && !empty($g['issuer_id'])) {
+                $cfg['google'] = array_merge(is_array($cfg['google'] ?? null) ? $cfg['google'] : [], [
+                    'enabled' => true, 'issuer_id' => (string)$g['issuer_id'],
+                ]);
+                if (empty($cfg['google']['service_account_json'])) $cfg['google']['service_account_json'] = 'certs/google-service-account.json';
+            }
+        }
         self::$cfg = $cfg;
     }
+
+    public static function googleFile(): string { return self::$privateDir . '/storage/google.php'; }
 
     public static function secretsFile(): string { return self::$privateDir . '/storage/secrets.php'; }
 

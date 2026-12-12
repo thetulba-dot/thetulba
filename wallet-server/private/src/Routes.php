@@ -375,10 +375,20 @@ final class Routes
                 $r = Apple::installCert((string)($b['kind'] ?? ''), $bytes === false ? '' : $bytes);
                 $r['ok'] ? Util::json(['setup' => $r['setup']]) : Util::json(['error' => $r['error']], 400); return;
             }
+            if ($method === 'GET' && $rest === '/google/setup') { Util::json(['setup' => Google::setupStatus()]); return; }
+            if ($method === 'POST' && $rest === '/google/setup') {
+                $b = self::body();
+                $bytes = null;
+                if (isset($b['data'])) { $bytes = base64_decode((string)$b['data'], true); if ($bytes === false) { Util::json(['error' => 'ملف غير صالح'], 400); return; } }
+                $r = Google::saveSetup(isset($b['issuerId']) ? (string)$b['issuerId'] : null, $bytes);
+                if (!$r['ok']) { Util::json(['error' => $r['error']], 400); return; }
+                // Settings saved in this request take effect on the next one (config is read at start).
+                Util::json(['saved' => true]); return;
+            }
             if ($method === 'POST' && $rest === '/google/setup-class') {
                 if (!Config::googleEnabled()) { Util::json(['error' => 'Google Wallet غير مجهّز', 'problems' => Config::googleProblems()], 400); return; }
                 $r = Google::ensureClass();
-                Util::json(['ok' => $r['ok'], 'status' => $r['status'], 'reason' => $r['reason']], $r['ok'] ? 200 : 502); return;
+                Util::json(['ok' => $r['ok'], 'status' => $r['status'], 'reason' => $r['reason']] + ($r['ok'] ? [] : ['error' => ($r['reason'] ?: 'HTTP ' . $r['status'])]), $r['ok'] ? 200 : 502); return;
             }
             Util::json(['error' => 'غير موجود'], 404);
         } catch (Throwable $e) {

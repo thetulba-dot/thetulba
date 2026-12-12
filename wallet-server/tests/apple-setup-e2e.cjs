@@ -40,6 +40,21 @@ const ok = (n, c, extra) => { c ? pass++ : fail++; console.log((c ? '  ok   ' : 
   const st = JSON.parse(execSync(`curl -s -H 'X-Admin-Key: ${KEY}' -H 'Content-Type: application/json' -d '{"name":"تجربة شهادة","phone":"01001112222"}' ${BASE}/api/patients`).toString());
   const c = execSync(`curl -s -o ${SB}/c.pkpass -w '%{http_code}' ${st.patient.installUrl}/apple.pkpass`).toString();
   ok('pkpass builds with the server-made key', c === '200' && fs.statSync(SB + '/c.pkpass').size > 1000, c);
+  // Google panel: key file + Issuer ID from the phone
+  await page.click('[data-tab=patients]'); await page.click('[data-tab=settings]'); await page.waitForSelector('#g-sa');
+  ok('Google not ready at first', (await page.locator('#googlePanel .status-list li.ok').count()) === 0);
+  await page.setInputFiles('#g-sa', `${CERTS}/pass.pem`);
+  await page.waitForSelector('#g-err:not([hidden])');
+  ok('wrong file for Google rejected clearly', /Service Account/.test(await page.textContent('#g-err')));
+  await page.setInputFiles('#g-sa', `${CERTS}/google-service-account.json`);
+  await page.waitForFunction(() => /اترفع مفتاح/.test(document.querySelector('#toast').textContent));
+  await page.waitForSelector('#g-issuer');
+  ok('service account email shown after upload', /@/.test(await page.textContent('#googlePanel')));
+  await page.fill('#g-issuer', '3388000000012345678'); await page.click('#g-issuer-save');
+  await page.waitForFunction(() => /اتحفظ الـ Issuer/.test(document.querySelector('#toast').textContent));
+  await page.waitForSelector('#g-class');
+  ok('Google ready: all three green + class button', (await page.locator('#googlePanel .status-list li.ok').count()) === 3);
+  ok('no response contained the Google private key', !bodies.some(b => b.includes('PRIVATE KEY')));
   ok('zero console errors', errors.length === 0, errors.join(' | '));
   await browser.close();
   console.log(`\n${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0);
