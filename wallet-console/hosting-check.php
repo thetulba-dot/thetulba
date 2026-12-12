@@ -74,7 +74,17 @@ row($rows, 'memory_limit', true, ini_get('memory_limit'), false);
 $rewrite = function_exists('apache_get_modules') ? in_array('mod_rewrite', apache_get_modules(), true) : null;
 row($rows, 'mod_rewrite (روابط /v1/... و /w/...)', $rewrite === null ? true : $rewrite, $rewrite === null ? 'مش قادر أتأكد من هنا — بنجرّبه عند الربط' : '', false);
 
+// 7. Wallet package layout (when this file sits in public_html/wallet next to the uploaded package)
+$home = dirname(__DIR__, 2);
+row($rows, 'فولدر wallet-private موجود برّه الموقع العام', is_dir($home . '/wallet-private'), 'لازم يكون جنب public_html مش جواه (بعد فك ملف الـ zip)', false);
+row($rows, 'فولدر wallet-private/storage قابل للكتابة', is_writable($home . '/wallet-private/storage'), 'قاعدة البيانات بتتحفظ فيه', false);
+row($rows, 'فولدر wallet-private/certs قابل للكتابة', is_writable($home . '/wallet-private/certs'), 'الشهادات بتتحفظ فيه', false);
+row($rows, 'اسم فولدر الموقع العام public_html', basename((string)realpath($_SERVER['DOCUMENT_ROOT'] ?? '')) === 'public_html', 'لو "لا" قولّي اسمه إيه', false);
+
 $bad = array_filter($rows, fn($r) => $r[3] && !$r[1]);
+// two random strings to paste into config.php (admin_key, app_secret). Shown only on this page, never stored.
+$rand = fn() => rtrim(strtr(base64_encode(random_bytes(30)), '+/', '-_'), '=');
+$k1 = $rand(); $k2 = $rand();
 ?><!DOCTYPE html>
 <html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex"><title>فحص الاستضافة</title>
@@ -93,5 +103,9 @@ table{width:100%;border-collapse:collapse}td{padding:8px;border-bottom:1px solid
 <td class="n"><?= htmlspecialchars($note) ?></td></tr>
 <?php endforeach; ?>
 </table>
-<p class="n">انسخ الجدول كله (أو صوّره) وابعته لي.</p>
+<p class="n">صوّر الجدول ده وابعته (هو نعم/لا بس، مفيهوش أسرار).</p>
+<div class="box w"><b>نصّين عشوائيين لملف config.php</b> (ما تبعتهمش لحد):<br>
+admin_key: <code dir="ltr" style="user-select:all;word-break:break-all"><?= $k1 ?></code><br>
+app_secret: <code dir="ltr" style="user-select:all;word-break:break-all"><?= $k2 ?></code><br>
+<span class="n">انسخهم في ملاحظة على موبايلك قبل ما تقفل الصفحة. كل ما تفتحها بيطلع نصّين جداد.</span></div>
 </body></html>
